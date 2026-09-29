@@ -1,0 +1,187 @@
+{
+  "name": "Utility: Gmail Query V2 [L1]",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "034fe899-3f87-4afd-bf98-3c82a8bd903f",
+      "name": "When chat message received",
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "resource": "label",
+        "returnAll": true
+      },
+      "id": "gmail_labels",
+      "name": "List All Labels",
+      "type": "n8n-nodes-base.gmail",
+      "position": [
+        240,
+        0
+      ],
+      "typeVersion": 2.1,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const l = item.json;\n  results.push({\n    id: l.id,\n    name: l.name,\n    type: l.type,\n    labelListVisibility: l.labelListVisibility,\n    messageListVisibility: l.messageListVisibility\n  });\n}\n\n// Sort: user labels first, then system\nresults.sort((a, b) => {\n  if (a.type === 'user' && b.type !== 'user') return -1;\n  if (a.type !== 'user' && b.type === 'user') return 1;\n  return (a.name || '').localeCompare(b.name || '');\n});\n\nreturn results;"
+      },
+      "id": "format_labels",
+      "name": "Format Labels",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        0
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, duration_ms, timestamp)\nVALUES (\n  'Utility-Email-Gmail-Query',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'L1',\n  'aos',\n  'ok',\n  {{ $json.raw_result_escaped }}::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "id": "5965b991-2ec0-4542-bdb7-2af31c842920",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1004,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare health check data with pgEscape for Success: Log\nfunction pgEscape(val) {\n  if (val === null || val === undefined) return 'NULL';\n  if (typeof val === 'number') return String(val);\n  const s = typeof val === 'string' ? val : JSON.stringify(val);\n  return \"'\" + s.replace(/'/g, \"''\") + \"'\";\n}\n\nconst items = $input.all();\nconst labelCount = items.length;\n\nconst rawResult = {\n  path: 'labels_listed',\n  label_count: labelCount\n};\n\nreturn {\n  json: {\n    raw_result_escaped: pgEscape(JSON.stringify(rawResult))\n  }\n};"
+      },
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        804,
+        0
+      ],
+      "id": "prepare_hc"
+    },
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "id": "error_trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, duration_ms, timestamp)\nVALUES (\n  'Utility-Email-Gmail-Query',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  'Error: Log',\n  'L1',\n  'aos',\n  'error',\n  '{{ ($json.execution?.error?.message || \"Unknown error\").replace(/\\'/g, \"''\") }}',\n  '{{ JSON.stringify({ error: ($json.execution?.error?.message || \"Unknown error\"), node: $json.execution?.lastNodeExecuted, timestamp: $now.toISO() }).replace(/\\'/g, \"''\") }}'::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        240,
+        300
+      ],
+      "id": "error_log",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "List All Labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List All Labels": {
+      "main": [
+        [
+          {
+            "node": "Format Labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Labels": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "binaryMode": "separate"
+  }
+}

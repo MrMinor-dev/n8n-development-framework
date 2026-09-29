@@ -1,0 +1,405 @@
+{
+  "name": "HAIOS: Intel - Disposition V1 [L2]",
+  "nodes": [
+    {
+      "id": "n1",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        300
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "n2",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst VALID_DISPOSITIONS = ['implemented', 'discussed_not_implemented', 'deferred', 'newsletter', 'not_relevant'];\nreturn items.map(item => {\n  const body = item.json.body || {};\n  const analysis_id = body.analysis_id;\n  const disposition = body.disposition;\n  const disposition_notes = body.disposition_notes !== undefined ? body.disposition_notes : null;\n  const disposition_by = body.disposition_by || 'coo';\n  if (!analysis_id) {\n    return { json: { valid: false, error_code: 400, error_msg: 'analysis_id required', allowed: null } };\n  }\n  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\n  if (!uuidRegex.test(analysis_id)) {\n    return { json: { valid: false, error_code: 400, error_msg: 'analysis_id must be a valid UUID', allowed: null } };\n  }\n  if (!disposition) {\n    return { json: { valid: false, error_code: 400, error_msg: 'disposition required', allowed: null } };\n  }\n  if (!VALID_DISPOSITIONS.includes(disposition)) {\n    return { json: { valid: false, error_code: 400, error_msg: 'invalid disposition value', allowed: VALID_DISPOSITIONS } };\n  }\n  return { json: {\n    valid: true,\n    analysis_id: analysis_id,\n    disposition: disposition,\n    disposition_notes: disposition_notes,\n    disposition_by: disposition_by,\n    error_code: null,\n    error_msg: null,\n    allowed: null\n  }};\n});"
+      }
+    },
+    {
+      "id": "n3",
+      "name": "IF: Input Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        640,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n4",
+      "name": "Check Row Exists",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        860,
+        160
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, business_id, signal_class, disposition FROM aos_intel_analysis WHERE id = '{{ $json.analysis_id }}'::uuid AND business_id = 'mrminor'",
+        "options": {}
+      }
+    },
+    {
+      "id": "n5",
+      "name": "IF: Row Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n6",
+      "name": "Prepare Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        60
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const inputData = $('Validate Input').first().json;\n  const rowData = item.json;\n  const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n  return { json: {\n    analysis_id: inputData.analysis_id,\n    disposition: inputData.disposition,\n    disposition_notes_safe: pgEscape(inputData.disposition_notes || ''),\n    disposition_by: inputData.disposition_by || 'coo',\n    signal_class: rowData.signal_class\n  }};\n});"
+      }
+    },
+    {
+      "id": "n7",
+      "name": "Update Disposition",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1580,
+        60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_intel_analysis SET\n  disposition = '{{ $json.disposition }}',\n  disposition_notes = NULLIF('{{ $json.disposition_notes_safe }}', ''),\n  disposition_date = NOW(),\n  disposition_by = '{{ $json.disposition_by }}',\n  action_status = 'reviewed'\nWHERE id = '{{ $json.analysis_id }}'::uuid AND business_id = 'mrminor'\nRETURNING id, disposition, signal_class, analysis_date",
+        "options": {}
+      }
+    },
+    {
+      "id": "n8",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        60
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const d = item.json;\n  const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n  const rawResult = pgEscape(JSON.stringify({\n    analysis_id: d.id,\n    disposition: d.disposition,\n    signal_class: d.signal_class\n  }));\n  return { json: {\n    raw_result_safe: rawResult,\n    analysis_id: d.id,\n    disposition: d.disposition,\n    signal_class: d.signal_class,\n    analysis_date: d.analysis_date\n  }};\n});"
+      }
+    },
+    {
+      "id": "n9",
+      "name": "Respond: 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2060,
+        -60
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, id: $json.analysis_id, disposition: $json.disposition, signal_class: $json.signal_class, analysis_date: $json.analysis_date } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "n10",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        2060,
+        160
+      ],
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Disposition',\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      }
+    },
+    {
+      "id": "n11",
+      "name": "Respond: 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        860,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.allowed ? { error: $json.error_msg, allowed: $json.allowed } : { error: $json.error_msg } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "n12",
+      "name": "Respond: 404",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1340,
+        360
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'analysis not found' } }}",
+        "options": {
+          "responseCode": 404
+        }
+      }
+    },
+    {
+      "id": "n13",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        560
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n14",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        420,
+        560
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Disposition',\n  '{{ $workflow.id }}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message.replace(/'/g, \"''\") }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/'/g, \"''\") }}'),\n  NOW()\n)",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "IF: Input Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Input Valid?": {
+      "main": [
+        [
+          {
+            "node": "Check Row Exists",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Row Exists": {
+      "main": [
+        [
+          {
+            "node": "IF: Row Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Row Exists?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: 404",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Update": {
+      "main": [
+        [
+          {
+            "node": "Update Disposition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Disposition": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Respond: 200",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  }
+}

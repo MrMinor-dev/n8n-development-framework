@@ -1,0 +1,942 @@
+{
+  "name": "HAIOS: Comms - Daily Digest [L2]",
+  "description": "Jordan's daily briefing: 9-section Slack message to #haios-reports at 7am PT consolidating email action items, invoice failures, system health, intel signals, stack updates, and pending remediations.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Daily 7am PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [
+        0,
+        928
+      ],
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {},
+      "id": "manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "position": [
+        0,
+        1120
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "jsCode": "const runId = 'digest-' + new Date().toISOString().split('T')[0] + '-' + Math.random().toString(36).substring(2, 8);\n\nreturn [{\n  json: {\n    run_id: runId,\n    started_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "set_context",
+      "name": "Set Context",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        224,
+        1024
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object('id', id, 'type', type, 'content', content, 'timestamp', timestamp)\n    ORDER BY timestamp\n  ), '[]'::json) AS messages,\n  COUNT(*)::int AS message_count\nFROM haios_messages\nWHERE routing->>'delivery_time' = 'batch'\n  AND delivery->>'status' = 'pending'",
+        "options": {}
+      },
+      "id": "query_pending",
+      "name": "Query HAIOS Messages",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        352
+      ],
+      "retryOnFail": true,
+      "typeVersion": 2.5,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Position-independent reads: pull each branch from its source node by name.\n// Robust to (a) Merge compacting empty input slots and (b) Format nodes being\n// skipped when their upstream query returns 0 rows.\nfunction nodeJson(name) {\n  try { const r = $(name).first(); return (r && r.json) ? r.json : {}; }\n  catch (e) { return {}; }\n}\nconst haiosData       = nodeJson('Query HAIOS Messages');\nconst emailData       = nodeJson('Query Email Log');\nconst expenseData     = nodeJson('Query Expenses');\nconst healthData      = nodeJson('Query Health Checks');\nconst intelData       = nodeJson('Query 3P Intel');\nconst stackData       = nodeJson('Query Stack Updates');\nconst remediationData = nodeJson('Query Pending Remediations');\nconst silenceData     = nodeJson('Format: Silence Reminders');\nconst lintData        = nodeJson('Query Wiki Lint');\nconst pipelineData    = nodeJson('Format: Pipeline Health');\n\n// Parse JSON arrays (Postgres json_agg may return string or array)\nfunction parseArr(val) {\n  if (!val || val === 'null') return [];\n  if (Array.isArray(val)) return val;\n  if (typeof val === 'string') {\n    try { return JSON.parse(val); } catch(e) { return []; }\n  }\n  return [];\n}\n\nconst messages      = parseArr(haiosData.messages);\nconst emails        = parseArr(emailData.emails);\nconst expenses      = parseArr(expenseData.failures);\nconst errors24h     = parseArr(healthData.errors_24h);\nconst intel         = parseArr(intelData.intel);\nconst stackUpdates  = parseArr(stackData.updates);\nconst remediations  = parseArr(remediationData.remediations);\n\n\n// Date header\nconst now = new Date();\nconst dateStr = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });\n\n// Check if everything is empty\nconst hasEmails        = emails.length > 0;\nconst hasExpenses      = expenses.length > 0;\nconst hasHealth        = errors24h.length > 0;\nconst hasIntel         = intel.length > 0;\nconst hasStack         = stackUpdates.length > 0;\nconst hasRemediations  = remediations.length > 0;\nconst hasMessages      = messages.length > 0;\nconst lintIssues = parseArr(lintData.lint_issues);\nconst lintCount = lintData.lint_count || 0;\nconst highCount = lintData.high_count || 0;\nconst hasLint = lintCount > 0;\nconst allEmpty = !hasEmails && !hasExpenses && !hasHealth && !hasIntel && !hasStack && !hasRemediations && !hasMessages && !hasLint;\nconst pipelineSection  = pipelineData.section || '\\ud83d\\udcca *Pipeline Health* \\u2014 no open leads.';\nconst silenceSection   = silenceData.silenceSection || '*Follow-ups due:* none';\nconst analyzedCount = intelData.analyzed_count !== undefined ? intelData.analyzed_count : 0;\nconst pipelineOpenCount = pipelineData.open_count !== undefined ? pipelineData.open_count : 0;\nconst livenessLine = '\\ud83d\\udd0e Processed (24h): intel ' + analyzedCount + ' analyzed \\u00b7 ' + (emailData.email_count || 0) + ' action email(s) \\u00b7 health ' + errors24h.length + ' error(s) \\u00b7 stack ' + (stackData.update_count || 0) + ' new \\u00b7 pipeline ' + pipelineOpenCount + ' open';\n\nlet digestText;\n\n  const lines = [];\n  lines.push(`\\u2600\\ufe0f *DAILY BRIEFING \\u2014 ${dateStr}*`);\n  lines.push('');\n\n  // 1. ACTION REQUIRED\n  lines.push('\\ud83d\\udea8 *ACTION REQUIRED*');\n  if (!hasEmails) {\n    lines.push('\\u2022 No action items');\n  } else {\n    for (const e of emails) {\n      lines.push(`\\u2022 ${e.from_address} \\u2014 \"${e.subject}\"`);\n    }\n  }\n  lines.push('');\n\n  // 2. INVOICE FAILURES\n  lines.push('\\u26a0\\ufe0f *INVOICE FAILURES*');\n  if (!hasExpenses) {\n    lines.push('\\u2022 All invoices processed successfully');\n  } else {\n    for (const e of expenses) {\n      lines.push(`\\u2022 ${e.vendor || 'Unknown vendor'} \\u2014 null amount (${e.expense_date || 'unknown date'})`);\n    }\n  }\n  lines.push('');\n\n  // 3. SYSTEM HEALTH\n  lines.push('\\u2699\\ufe0f *SYSTEM HEALTH*');\n  if (!hasHealth) {\n    lines.push('\\u2022 All systems healthy');\n  } else {\n    for (const e of errors24h) {\n      const who = e.component || e.workflow_id || 'unknown';\n      lines.push(`\\u2022 ${who}: ${e.error_count} error${e.error_count != 1 ? 's' : ''} in last 24h`);\n      if (e.sample_error) {\n        lines.push(`  \\u21b3 ${String(e.sample_error).substring(0, 120)}`);\n      }\n    }\n  }\n  lines.push('');\n\n  lines.push(pipelineSection + (silenceSection ? '\\n' + silenceSection : ''));\n  lines.push('');\n\n  // 4. 3P INTEL (Best Practices + Action Signals)\n  lines.push('\\ud83e\\udde0 *3P INTEL (Best Practices + Action Signals)*');\n  if (!hasIntel) {\n    lines.push('\\u2022 No intel pending action');\n  } else {\n    const bestPractice = intel.filter(item => item.class === 'best_practice');\n    const actionForcing = intel.filter(item => item.class !== 'best_practice');\n\n    if (bestPractice.length > 0) {\n      const intelGroups = {};\n      for (const item of bestPractice) {\n        const theme = item.theme || item.signal_class || 'unthemed';\n        if (!intelGroups[theme]) {\n          intelGroups[theme] = { theme: theme, rows: [] };\n        }\n        intelGroups[theme].rows.push(item);\n      }\n      for (const group of Object.values(intelGroups)) {\n        const rowCount = group.rows.length;\n        const firstRec = group.rows[0].recommendation || group.rows[0].landscape_summary || '';\n        const headline = String(firstRec).substring(0, 150);\n        lines.push(`\\u2022 *${group.theme}* (${rowCount} signal${rowCount !== 1 ? 's' : ''}): ${headline}`);\n        const subRows = group.rows.slice(0, 5);\n        for (const row of subRows) {\n          const rec = row.recommendation || '';\n          if (!rec) continue;\n          lines.push(`  \\u21b3 ${String(rec).substring(0, 200)}`);\n        }\n      }\n    }\n\n    if (actionForcing.length > 0) {\n      if (bestPractice.length > 0) lines.push('');\n      for (const item of actionForcing) {\n        const sigType = item.signal_type || 'unknown';\n        const gist = item.landscape_summary || item.recommendation || '';\n        const theme = item.theme || 'unknown';\n        lines.push(`\\u2022 \\u26a1 [${sigType}] *${theme}*: ${String(gist).substring(0, 200)}`);\n      }\n    }\n  }\n  lines.push('');\n\n  // 5. STACK UPDATES\n  lines.push('\\ud83d\\udd27 *STACK UPDATES*');\n  const impactEmoji = { critical: '\\ud83d\\udd34', high: '\\ud83d\\udfe0', medium: '\\ud83d\\udfe1', low: '\\u26aa' };\n  if (!hasStack) {\n    lines.push('\\u2022 No unreviewed stack updates');\n  } else {\n    for (const u of stackUpdates) {\n      const emoji = impactEmoji[u.impact_level] || '\\u26aa';\n      const link = u.url ? ` (<${u.url}|link>)` : '';\n      lines.push(`\\u2022 ${emoji} ${u.tool_name}: ${u.title}${link}`);\n    }\n  }\n  lines.push('');\n\n  // 6. PENDING REMEDIATIONS\n  lines.push('\\ud83d\\udd27 *PENDING REMEDIATIONS*');\n  if (!hasRemediations) {\n    lines.push('\\u2022 No pending remediations');\n  } else {\n    for (const r of remediations) {\n      const emoji = r.status === 'in_progress' ? '\\ud83d\\udd04' : '\\u26a0\\ufe0f';\n      const age = r.detected_at ? Math.round((Date.now() - new Date(r.detected_at).getTime()) / 3600000) + 'h ago' : '';\n      lines.push(`${emoji} ${r.workflow_name}: ${r.detection_type} (${r.status}) ${age}`);\n      if (r.error_summary) lines.push(`  \\u21b3 ${String(r.error_summary).substring(0, 120)}`);\n      if (r.prompt_path) lines.push(`  \\u21b3 Prompt: ${r.prompt_path}`);\n    }\n  }\n  lines.push('');\n\n  // WIKI QUALITY\n  lines.push('🔍 *WIKI QUALITY*');\n  if (!hasLint) {\n    lines.push('• Wiki clean — no open issues');\n  } else {\n    const highLabel = highCount > 0 ? ` (${highCount} high)` : '';\n    lines.push(`• ${lintCount} open issue${lintCount !== 1 ? 's' : ''}${highLabel}`);\n    for (const issue of lintIssues.slice(0, 3)) {\n      const sev = issue.severity === 'high' ? '🔴' : issue.severity === 'medium' ? '🟡' : '⚪';\n      lines.push(`  ${sev} ${issue.page_name}: ${issue.issue_type} — ${String(issue.description).substring(0, 100)}`);\n    }\n    if (lintIssues.length > 3) lines.push(`  → ${lintIssues.length - 3} more issue(s) — review wiki`);\n  }\n  lines.push('');\n\n\n  // 7. HAIOS MESSAGES\n  lines.push('\\ud83d\\udccb *HAIOS*');\n  if (!hasMessages) {\n    lines.push('\\u2022 No pending messages');\n  } else {\n    const typeEmoji = {\n      alert: '\\ud83d\\udea8',\n      request: '\\ud83d\\udcdd',\n      update: '\\ud83d\\udce2',\n      report: '\\ud83d\\udcca',\n      acknowledgment: '\\u2705'\n    };\n    const grouped = {};\n    for (const m of messages) {\n      const t = m.type || 'update';\n      if (!grouped[t]) grouped[t] = [];\n      grouped[t].push(m);\n    }\n    for (const [type, msgs] of Object.entries(grouped)) {\n      const emoji = typeEmoji[type] || '\\u2022';\n      for (const msg of msgs) {\n        const c = msg.content || {};\n        const text = (typeof c === 'object' ? (c.summary || c.message || c.text || JSON.stringify(c)) : String(c)).substring(0, 150);\n        lines.push(`\\u2022 ${emoji} ${text}`);\n      }\n    }\n  }\n\n  lines.push('');\n  lines.push(livenessLine);\n  digestText = lines.join('\\n');\n\nconst shownStackIds = stackUpdates.map(u => u.id).filter(Boolean);\n\nconst messageIds = messages.map(m => m.id).filter(Boolean);\n\nreturn [{\n  json: {\n    digest: digestText,\n    message_count: messages.length,\n    message_ids: messageIds,\n    stack_update_ids: shownStackIds,\n    generated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "compile_digest",
+      "name": "Compile Digest V2",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1344,
+        1024
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "haios-reports"
+        },
+        "text": "={{ $json.digest }}",
+        "otherOptions": {}
+      },
+      "id": "send_slack",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1568,
+        1024
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_messages SET delivery = jsonb_set(jsonb_set(delivery, '{status}', '\"delivered\"'), '{last_attempt}', to_jsonb(NOW()::text)) WHERE id = ANY(ARRAY[{{ $('Compile Digest V2').first().json.message_ids.map(id => \"'\" + id + \"'\").join(',') }}]::uuid[])",
+        "options": {}
+      },
+      "id": "mark_delivered",
+      "name": "Mark Delivered",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        1792,
+        1024
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst messageCount = $('Compile Digest V2').first().json.message_count || 0;\n\nreturn [{\n  json: {\n    success: true,\n    run_id: ($('Set Context').first().json.run_id) || 'unknown',\n    messages_delivered: messageCount,\n    completed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "complete",
+      "name": "Complete",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        2240,
+        1024
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1920
+      ],
+      "id": "bef3a336-acca-484b-a74d-59b95fcea14e",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Comms-Daily-Digest',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id || \"\" }}',\n  '{{ ($json.execution.lastNodeExecuted || \"unknown\").replace(/'/g, \"''\") }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ ($json.execution.error.message || $json.message || \"Unknown error\").substring(0, 2000).replace(/'/g, \"''\") }}',\n  jsonb_build_object(\n    'node', '{{ ($json.execution.lastNodeExecuted || \"unknown\").replace(/'/g, \"''\") }}',\n    'error', '{{ ($json.execution.error.message || \"unknown error\").substring(0, 200).replace(/'/g, \"''\") }}'\n  ),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "846d60a8-f09f-43d3-99d6-73d0df86c7b8",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        224,
+        1920
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Comms-Daily-Digest',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  jsonb_build_object(\n    'run_id', '{{ $json.run_id }}',\n    'success', true,\n    'messages_delivered', {{ $json.messages_delivered || 0 }},\n    'completed_at', '{{ $json.completed_at }}'\n  ),\n  NOW()\n)",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2464,
+        1024
+      ],
+      "id": "75637f55-2414-4695-bbda-e2b5a60acf00",
+      "name": "Success: Log",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object('from_address', from_address, 'subject', subject, 'created_at', created_at)\n    ORDER BY created_at DESC\n  ), '[]'::json) AS emails,\n  COUNT(*)::int AS email_count\nFROM aos_email_log\nWHERE category = 'action'\n  AND created_at > NOW() - INTERVAL '24 hours'",
+        "options": {}
+      },
+      "id": "query_email",
+      "name": "Query Email Log",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        544
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object('vendor', vendor, 'expense_date', expense_date)\n  ), '[]'::json) AS failures,\n  COUNT(*)::int AS failure_count\nFROM aos_expenses\nWHERE amount IS NULL\n  AND recorded_at > NOW() - INTERVAL '7 days'",
+        "options": {}
+      },
+      "id": "query_expenses",
+      "name": "Query Expenses",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        736
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object(\n      'component', component,\n      'workflow_id', workflow_id,\n      'error_count', error_count,\n      'last_error', last_error,\n      'sample_error', sample_error\n    )\n  ), '[]'::json) AS errors_24h\nFROM (\n  SELECT component, workflow_id,\n         COUNT(*) AS error_count,\n         MAX(timestamp) AS last_error,\n         MAX(error_message) AS sample_error\n  FROM haios_health_checks\n  WHERE state = 'error'\n    AND timestamp > NOW() - INTERVAL '24 hours'\n    AND component NOT LIKE 'test-%'\n    AND component != 'remediation-test'\n  GROUP BY component, workflow_id\n) e",
+        "options": {}
+      },
+      "id": "query_health",
+      "name": "Query Health Checks",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        928
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object(\n      'signal_class', signal_class,\n      'landscape_summary', landscape_summary,\n      'action_items', action_items,\n      'signal_count', signal_count,\n      'analysis_date', analysis_date,\n      'theme', theme,\n      'class', class,\n      'recommendation', recommendation,\n      'rationale', rationale,\n      'signal_source', signal_source,\n      'signal_type', signal_type,\n      'actionability', actionability\n    )\n    ORDER BY analysis_date DESC\n  ), '[]'::json) AS intel,\n  COUNT(*)::int AS intel_count,\n  (SELECT COUNT(*)::int FROM aos_intel_analysis WHERE analysis_date > NOW() - INTERVAL '24 hours') AS analyzed_count\nFROM aos_intel_analysis\nWHERE action_required = true\n  AND action_status = 'new'\n  AND (\n    class = 'best_practice'\n    OR (\n      signal_type IN ('regulation','supply-side','decay')\n      AND actionability IN ('agency','personal')\n    )\n  )\n  AND analysis_date > NOW() - INTERVAL '24 hours'",
+        "options": {}
+      },
+      "id": "query_intel",
+      "name": "Query 3P Intel",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        1120
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object(\n      'id', id,\n      'tool_name', tool_name,\n      'tool_category', tool_category,\n      'change_type', change_type,\n      'impact_level', impact_level,\n      'title', title,\n      'summary', summary,\n      'url', url\n    )\n    ORDER BY\n      CASE impact_level WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,\n      collected_at DESC\n  ), '[]'::json) AS updates,\n  COUNT(*)::int AS update_count\nFROM (\n  SELECT *\n  FROM aos_intel_stack_updates\n  WHERE reviewed = false\n    AND collected_at > NOW() - INTERVAL '14 days'\n    AND (last_shown_in_digest IS NULL OR last_shown_in_digest < NOW() - INTERVAL '24 hours')\n  ORDER BY\n    CASE impact_level WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END,\n    collected_at DESC\n  LIMIT 5\n) t",
+        "options": {}
+      },
+      "id": "query_stack",
+      "name": "Query Stack Updates",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        896,
+        1312
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 10
+      },
+      "id": "merge_v2",
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "position": [
+        1120,
+        912
+      ],
+      "typeVersion": 3.2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE(json_agg(\n    json_build_object(\n      'workflow_name', workflow_name,\n      'detection_type', detection_type,\n      'error_summary', error_summary,\n      'prompt_path', prompt_path,\n      'status', status,\n      'detected_at', detected_at\n    )\n    ORDER BY detected_at DESC\n  ), '[]'::json) AS remediations,\n  COUNT(*)::int AS remediation_count\nFROM haios_remediation_log\nWHERE status IN ('pending', 'in_progress')\n  AND workflow_name NOT LIKE 'test-%'",
+        "options": {}
+      },
+      "id": "query_remediations",
+      "name": "Query Pending Remediations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        1504
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  CASE\n    WHEN EXISTS (\n      SELECT FROM information_schema.tables\n      WHERE table_schema = 'public' AND table_name = 'aos_wiki_lint_log'\n    )\n    THEN (\n      SELECT COALESCE(json_agg(\n        json_build_object(\n          'page_name', page_name,\n          'issue_type', issue_type,\n          'description', description,\n          'severity', severity,\n          'detected_at', detected_at\n        )\n        ORDER BY CASE severity WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END\n      ), '[]'::json)\n      FROM aos_wiki_lint_log\n      WHERE status = 'open'\n        AND detected_at > NOW() - INTERVAL '7 days'\n    )\n    ELSE '[]'::json\n  END AS lint_issues,\n  CASE WHEN EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'aos_wiki_lint_log')\n    THEN (SELECT COUNT(*)::int FROM aos_wiki_lint_log WHERE status = 'open' AND detected_at > NOW() - INTERVAL '7 days')\n    ELSE 0 END AS lint_count,\n  CASE WHEN EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'aos_wiki_lint_log')\n    THEN (SELECT COUNT(*)::int FROM aos_wiki_lint_log WHERE status = 'open' AND severity = 'high' AND detected_at > NOW() - INTERVAL '7 days')\n    ELSE 0 END AS high_count",
+        "options": {}
+      },
+      "id": "8f09feda-3a19-4461-91b9-a7e3c4743924",
+      "name": "Query Wiki Lint",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        1696
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_intel_stack_updates SET last_shown_in_digest = NOW() WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text('{{ JSON.stringify($(\"Compile Digest V2\").first().json.stack_update_ids || []) }}'::jsonb))::integer[]);\nUPDATE aos_intel_stack_updates SET reviewed = true, reviewed_at = NOW() WHERE reviewed = false AND impact_level NOT IN ('critical', 'high') AND collected_at < NOW() - INTERVAL '72 hours';",
+        "options": {}
+      },
+      "id": "update_stack_shown",
+      "name": "Update Stack Shown",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2016,
+        1024
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_remediation_log\nSET\n  status = 'auto_resolved',\n  resolved_at = NOW(),\n  resolution_notes = 'Auto-resolved by TTL: no errors in last 24h per haios_health_checks'\nWHERE status = 'pending'\n  AND detected_at < NOW() - INTERVAL '72 hours'\n  AND detection_type IN ('repeated_error', 'silent_failure')\n  AND workflow_name IN (\n    SELECT DISTINCT component\n    FROM haios_health_checks\n    WHERE state = 'ok'\n      AND timestamp > NOW() - INTERVAL '24 hours'\n  )",
+        "options": {}
+      },
+      "id": "ttl_cleanup_1",
+      "name": "TTL Cleanup 1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        1504
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_remediation_log\nSET\n  status = 'abandoned',\n  resolved_at = NOW(),\n  resolution_notes = 'Auto-abandoned by TTL: pending > 168h without resolution'\nWHERE status = 'pending'\n  AND detected_at < NOW() - INTERVAL '168 hours'",
+        "options": {}
+      },
+      "id": "ttl_cleanup_2",
+      "name": "TTL Cleanup 2",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        1504
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  p.lead_id,\n  p.business_id,\n  b.display_name AS business_name,\n  p.stage::text AS stage,\n  p.retainer_mrr,\n  p.deal_value_estimate,\n  EXTRACT(EPOCH FROM (now() - (CASE p.stage\n    WHEN '1'  THEN p.stage_1_entered_at\n    WHEN '2'  THEN p.stage_2_entered_at\n    WHEN '3a' THEN p.stage_3a_entered_at\n    WHEN '3b' THEN p.stage_3b_entered_at\n    WHEN '4'  THEN p.stage_4_entered_at\n    WHEN '5'  THEN p.stage_5_entered_at\n  END))) / 86400.0 AS days_in_stage\nFROM agency_pipeline p\nLEFT JOIN agency_businesses b ON b.business_id = p.business_id\nWHERE p.exit_state IS NULL\nORDER BY p.stage, days_in_stage DESC;",
+        "options": {}
+      },
+      "id": "f83dba73-f691-424b-bfac-b0c0a2508c56",
+      "name": "Query: Pipeline Health",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        896,
+        1920
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Tunable constants — Jordan to ratify SLA thresholds (working defaults from COO)\nconst STALE_SLA_DAYS = { '1': 7, '2': 14, '3a': 10, '3b': 7, '4': null, '5': null };\nconst STAGE_LABELS   = { '1': 'Lead-In', '2': 'Qualified', '3a': 'Proposal Sent', '3b': 'Contract', '4': 'Ramping', '5': 'Managed Ops' };\nconst STAGE_ORDER    = ['1', '2', '3a', '3b', '4', '5'];\n\nconst rows = $input.all().map(i => i.json);\n\nif (rows.length === 0) {\n  return [{ json: { section: '\\ud83d\\udcca *Pipeline Health* \\u2014 no open leads.', open_count: 0 } }];\n}\n\nconst openByStage = Object.fromEntries(STAGE_ORDER.map(s => [s, 0]));\nconst staleLeads  = [];\nlet activeMrr         = 0;\nlet activeRetainers   = 0;\nlet openPipelineValue = 0;\n\nfor (const row of rows) {\n  const stage = row.stage;\n  const days  = parseFloat(row.days_in_stage) || 0;\n  const sla   = STALE_SLA_DAYS[stage];\n\n  openByStage[stage] = (openByStage[stage] || 0) + 1;\n\n  if (sla !== null && sla !== undefined && days > sla) {\n    staleLeads.push({ name: row.business_name || String(row.business_id).substring(0, 8), stage, days: Math.round(days) });\n  }\n\n  if (stage === '4' || stage === '5') {\n    const mrr = parseFloat(row.retainer_mrr);\n    if (!isNaN(mrr) && mrr > 0) { activeMrr += mrr; activeRetainers++; }\n  }\n\n  if (stage === '2' || stage === '3a' || stage === '3b') {\n    const dv = parseFloat(row.deal_value_estimate);\n    if (!isNaN(dv) && dv > 0) openPipelineValue += dv;\n  }\n}\n\nstaleLeads.sort((a, b) => b.days - a.days);\n\nfunction fmtNum(n) {\n  return Math.round(n).toString().replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');\n}\n\nconst byStageStr = STAGE_ORDER\n  .filter(s => openByStage[s] > 0)\n  .map(s => `${s}\\u00b7${STAGE_LABELS[s]} ${openByStage[s]}`)\n  .join('  |  ');\n\nconst staleStr = staleLeads.length === 0\n  ? 'none'\n  : '\\n' + staleLeads.map(s => `\\u2022 ${s.name} \\u2014 Stage ${s.stage} (${s.days}d)`).join('\\n');\n\nconst section = [\n  `\\ud83d\\udcca *Pipeline Health*  (total open: ${rows.length})`,\n  `*By stage:* ${byStageStr}`,\n  `*Active MRR:* $${fmtNum(activeMrr)}/mo \\u00b7 ${activeRetainers} retainer(s)   *Open pipeline:* $${fmtNum(openPipelineValue)}`,\n  `*Stale:* ${staleStr}`,\n].join('\\n');\n\nreturn [{ json: { section, open_count: rows.length } }];\n"
+      },
+      "id": "e540d68d-d3c7-43e1-aea8-6529f8602bc3",
+      "name": "Format: Pipeline Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        1920
+      ]
+    },
+    {
+      "id": "pip11a_query_silence",
+      "name": "Query: Silence Reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        896,
+        2144
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  p.lead_id,\n  p.stage::text AS stage,\n  b.display_name AS business_name,\n  COALESCE(\n    MAX(COALESCE(i.occurred_at, i.created_at)),\n    CASE p.stage::text\n      WHEN '1'  THEN p.stage_1_entered_at\n      WHEN '2'  THEN p.stage_2_entered_at\n      WHEN '3a' THEN p.stage_3a_entered_at\n    END\n  ) AS last_touch_at\nFROM agency_pipeline p\nLEFT JOIN agency_businesses b ON b.business_id = p.business_id\nLEFT JOIN agency_interactions i ON i.lead_id = p.lead_id\nWHERE p.exit_state IS NULL\n  AND p.stage::text IN ('1', '2', '3a')\nGROUP BY p.lead_id, p.stage, b.display_name,\n         p.stage_1_entered_at, p.stage_2_entered_at, p.stage_3a_entered_at\nORDER BY p.stage, last_touch_at"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "pip11a_format_silence",
+      "name": "Format: Silence Reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        2144
+      ],
+      "parameters": {
+        "jsCode": "// Editable constants -- inter-touch intervals in business days (LOCKED)\nconst SILENCE_SLA_DAYS = { '1': 3, '2': 5, '3a': 5 };\nconst STAGE_LABELS = { '1': 'Lead-In', '2': 'Qualified', '3a': 'Proposal Sent' };\n\nfunction businessDaysSince(dateStr) {\n  const past = new Date(dateStr);\n  const now = new Date();\n  if (isNaN(past.getTime()) || past >= now) return 0;\n  let count = 0;\n  const cursor = new Date(past);\n  while (cursor < now) {\n    cursor.setDate(cursor.getDate() + 1);\n    const dow = cursor.getDay(); // 0=Sun, 6=Sat\n    if (dow !== 0 && dow !== 6) count++;\n  }\n  return count;\n}\n\nconst rows = $input.all().map(i => i.json);\n\nconst dueLeads = [];\nfor (const row of rows) {\n  const sla = SILENCE_SLA_DAYS[row.stage];\n  if (!sla) continue;\n  const days = businessDaysSince(row.last_touch_at);\n  if (days >= sla) {\n    dueLeads.push({\n      name: row.business_name || String(row.lead_id).substring(0, 8),\n      stage: row.stage,\n      days\n    });\n  }\n}\n\ndueLeads.sort((a, b) => b.days - a.days);\n\nlet silenceSection;\nif (dueLeads.length === 0) {\n  silenceSection = '*Follow-ups due:* none';\n} else {\n  const lines = dueLeads.map(l =>\n    `◦ ${l.name} — Stage ${l.stage}·${STAGE_LABELS[l.stage] || l.stage} (${l.days}d silent)`\n  );\n  silenceSection = `*Follow-ups due (${dueLeads.length}):*\\n` + lines.join('\\n');\n}\n\nreturn [{ json: { silenceSection } }];",
+        "mode": "runOnceForAllItems"
+      },
+      "credentials": {}
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- ROUTED/DROPPED allowlist mirrors report filters: best_practice->daily, landscape+landscape_watch->weekly, discarded->dropped. UPDATE this NOT IN list whenever any report's class filter changes.\nSELECT\n  COUNT(*)::int AS unrouted_class_count,\n  string_agg(class || ' (' || cnt || ')', ', ' ORDER BY cnt DESC) AS unrouted_summary\nFROM (\n  SELECT class, COUNT(*) AS cnt\n  FROM aos_intel_analysis\n  WHERE analysis_date > NOW() - INTERVAL '24 hours'\n    AND class IS NOT NULL\n    AND class NOT IN ('best_practice','landscape','landscape_watch','discarded')\n  GROUP BY class\n) u",
+        "options": {}
+      },
+      "id": "guardrail_postgres",
+      "name": "Query Unrouted Intel Classes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        448,
+        2400
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "guardrail-cond-1",
+              "leftValue": "={{ $json.unrouted_class_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "guardrail_if",
+      "name": "Unrouted Classes Present?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [
+        672,
+        2400
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "haios-reports"
+        },
+        "text": "={{ \"⚠️ *INTEL ROUTING* — unrouted class(es) last 24h: \" + $json.unrouted_summary + \" — no report surfaces these. Update the report filter(s) AND the allowlist in workflow {{WORKFLOW_ID}} \\u2192 \\\"Query Unrouted Intel Classes\\\".\" }}",
+        "otherOptions": {}
+      },
+      "id": "guardrail_slack",
+      "name": "Alert: Unrouted Intel Classes",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        2400
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "webhookId": "{{WEBHOOK_ID}}"
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Context": {
+      "main": [
+        [
+          {
+            "node": "Query HAIOS Messages",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Email Log",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Expenses",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Health Checks",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query 3P Intel",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Stack Updates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "TTL Cleanup 1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Wiki Lint",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query: Pipeline Health",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query: Silence Reminders",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Unrouted Intel Classes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query HAIOS Messages": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Email Log": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Query Expenses": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Query Health Checks": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Query 3P Intel": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Query Stack Updates": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Compile Digest V2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Digest V2": {
+      "main": [
+        [
+          {
+            "node": "Send to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Slack": {
+      "main": [
+        [
+          {
+            "node": "Mark Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Delivered": {
+      "main": [
+        [
+          {
+            "node": "Update Stack Shown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Pending Remediations": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Daily 7am PT": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Wiki Lint": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 8
+          }
+        ]
+      ]
+    },
+    "Update Stack Shown": {
+      "main": [
+        [
+          {
+            "node": "Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TTL Cleanup 1": {
+      "main": [
+        [
+          {
+            "node": "TTL Cleanup 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TTL Cleanup 2": {
+      "main": [
+        [
+          {
+            "node": "Query Pending Remediations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query: Pipeline Health": {
+      "main": [
+        [
+          {
+            "node": "Format: Pipeline Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format: Pipeline Health": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 9
+          }
+        ]
+      ]
+    },
+    "Query: Silence Reminders": {
+      "main": [
+        [
+          {
+            "node": "Format: Silence Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format: Silence Reminders": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 7
+          }
+        ]
+      ]
+    },
+    "Query Unrouted Intel Classes": {
+      "main": [
+        [
+          {
+            "node": "Unrouted Classes Present?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unrouted Classes Present?": {
+      "main": [
+        [
+          {
+            "node": "Alert: Unrouted Intel Classes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "binaryMode": "separate",
+    "errorWorkflow": "{{WORKFLOW_ID}}"
+  }
+}

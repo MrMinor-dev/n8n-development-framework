@@ -1,0 +1,270 @@
+{
+  "name": "HAIOS: Infra - CC Config Weekly Digest [L2]",
+  "description": "Weekly digest of open cc-config findings -- UNION of haios_remediation_log (workflow_id=CC_CONFIG_LOOP) and haios_cc_config_candidates (evaluated/SURFACE). Posts grouped report to #haios-reports via haios-slack-outbound. Logs a heartbeat to haios_health_checks on every run, findings or not. Phase 1.5 Stage 5a + delivery fix. Schedule: Mon 14:00 America/Los_Angeles (0 14 * * 1).",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 14 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "ca9cfc9c-f69c-4ba3-89d3-1c7e8d58f061",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT detection_type, workflow_name, error_summary, detected_at, hours_pending FROM (\n  SELECT detection_type, workflow_name, error_summary, detected_at,\n         ROUND(EXTRACT(EPOCH FROM (NOW()-detected_at))/3600.0,1) AS hours_pending\n  FROM haios_remediation_log\n  WHERE workflow_id='CC_CONFIG_LOOP' AND status IN ('pending','in_progress')\n  UNION ALL\n  SELECT COALESCE(candidate_type,'candidate') AS detection_type,\n         COALESCE(source,'cc_config_loop') AS workflow_name,\n         left(COALESCE(payload->>'ap_name', payload::text), 160) AS error_summary,\n         created_at AS detected_at,\n         ROUND(EXTRACT(EPOCH FROM (NOW()-created_at))/3600.0,1) AS hours_pending\n  FROM haios_cc_config_candidates\n  WHERE status='evaluated' AND gate_class='SURFACE'\n) u ORDER BY detection_type, detected_at",
+        "options": {}
+      },
+      "id": "b987531e-4ea6-4a91-988a-4c4a222d44b5",
+      "name": "Query Open Findings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        256,
+        208
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "d742be76-fdb6-4038-ace1-0088da368dfc",
+              "leftValue": "={{ $json.detection_type }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9419e46d-3143-4ae2-88b8-16154927daf0",
+      "name": "Any Findings?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        512,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst N = items.length;\nconst groups = {};\nfor (const item of items) {\n  const dt = item.json.detection_type;\n  if (!groups[dt]) groups[dt] = [];\n  groups[dt].push(item.json);\n}\nconst dateStr = new Date().toISOString().split('T')[0];\nconst lines = [\n  ':newspaper: *CC-Config -- ' + N + ' open finding' + (N !== 1 ? 's' : '') + '* (' + dateStr + ')',\n  ''\n];\nfor (const dt of Object.keys(groups).sort()) {\n  const grp = groups[dt];\n  lines.push('*' + dt + '* (' + grp.length + ')');\n  for (const r of grp) {\n    const summ = (r.error_summary || '').slice(0, 120);\n    const hrs = r.hours_pending;\n    lines.push('  - ' + r.workflow_name + ' -- ' + summ + ' (' + hrs + 'h)');\n  }\n  lines.push('');\n}\nlines.push('Total pending: ' + N + ' | Workflow: CC_CONFIG_LOOP');\nconst content = lines.join('\\n');\nconst severity = N > 0 ? 'warning' : 'info';\nreturn [{ json: {\n  message_type: 'digest',\n  content: content,\n  severity: severity,\n  channel: 'haios-reports',\n  row_count: N\n}}];"
+      },
+      "id": "3c79186a-5fbc-40bc-881d-f092bb94e7d1",
+      "name": "Format Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({message_type: $json.message_type, content: $json.content, severity: $json.severity, channel: $json.channel}) }}",
+        "options": {}
+      },
+      "id": "926fdc5a-c1ae-427e-a213-4a4899a52305",
+      "name": "Post to #haios-reports",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1024,
+        208
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nlet rowCount = 0;\ntry { rowCount = $('Format Digest').first().json.row_count || 0; } catch(_) {}\nconst raw = JSON.stringify({ rows_digested: rowCount });\nreturn [{ json: { raw_result_safe: pgEscape(raw) } }];"
+      },
+      "id": "77354ad4-29f8-46c0-8d37-1c06e65414a7",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp)\nVALUES (\n  'HAIOS-CC-Config-Weekly-Digest',\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "40fbcbe9-f250-4491-89cf-9d1535814aeb",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1536,
+        208
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "f21409ad-06f2-49b4-b3dc-c283daa831ce",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp)\nVALUES (\n  'HAIOS-CC-Config-Weekly-Digest',\n  '{{ $workflow.id }}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "8652b34c-1a72-4971-8026-d8147474cf40",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        256,
+        512
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query Open Findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Open Findings": {
+      "main": [
+        [
+          {
+            "node": "Any Findings?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Findings?": {
+      "main": [
+        [
+          {
+            "node": "Format Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Digest": {
+      "main": [
+        [
+          {
+            "node": "Post to #haios-reports",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to #haios-reports": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "binaryMode": "separate"
+  }
+}

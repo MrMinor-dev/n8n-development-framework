@@ -1,0 +1,374 @@
+{
+  "name": "[HAIOS]: Intel-Wiki-Explore [L2]",
+  "nodes": [
+    {
+      "id": "n-schedule",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n-webhook",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-pg-get",
+      "name": "PG: Get Recent Analyses",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        300,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COUNT(*) as count,\n  STRING_AGG(\n    '## ' || signal_class || ' Analysis -- ' || TO_CHAR(analysis_date, 'YYYY-MM-DD') || E'\\n' ||\n    landscape_summary,\n    E'\\n\\n---\\n\\n'\n    ORDER BY analysis_date DESC\n  ) as asset_content\nFROM (\n  SELECT signal_class, analysis_date, landscape_summary\n  FROM aos_intel_analysis\n  WHERE business_id = 'mrminor'\n    AND analysis_date > NOW() - INTERVAL '7 days'\n  ORDER BY analysis_date DESC\n  LIMIT 7\n) sub",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-if-analyses",
+      "name": "IF: Any Analyses?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        560,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.asset_content }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n-code-format",
+      "name": "Code: Format Asset",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst row = items[0].json;\nreturn [{\n  json: {\n    business_id: 'mrminor',\n    client: 'AGENCY',\n    asset_type: 'intel',\n    asset_content: row.asset_content,\n    knowledge_folder_id: '{{DRIVE_ID}}',\n    page_registry_path: 'AGENCY/Knowledge/PAGE-REGISTRY.md',\n    force: false\n  }\n}];"
+      }
+    },
+    {
+      "id": "n-http-wikifier",
+      "name": "HTTP: Call Wikifier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1080,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "n-if-success",
+      "name": "IF: Wikifier Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1340,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n-prepare-hc",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst row = items[0].json;\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst wikifierSuccess = row.success === true;\nconst state = wikifierSuccess ? 'ok' : 'warning';\nconst analysesCount = parseInt($('PG: Get Recent Analyses').first()?.json?.count ?? 0);\nconst rawResult = JSON.stringify({ analyses_sent: analysesCount, wikifier_success: wikifierSuccess });\nreturn [{ json: { state, raw_result_safe: pgEscape(rawResult) } }];"
+      }
+    },
+    {
+      "id": "n-success-log",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1860,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Wiki-Explore',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  '{{ $json.state }}',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-noop",
+      "name": "NoOp: No New Intel",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        820,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n-error-log",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        300,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Wiki-Explore',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'),\n  NOW()\n)",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "PG: Get Recent Analyses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "PG: Get Recent Analyses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Get Recent Analyses": {
+      "main": [
+        [
+          {
+            "node": "IF: Any Analyses?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Any Analyses?": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Asset",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NoOp: No New Intel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Asset": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Call Wikifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Call Wikifier": {
+      "main": [
+        [
+          {
+            "node": "IF: Wikifier Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Wikifier Success?": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  }
+}

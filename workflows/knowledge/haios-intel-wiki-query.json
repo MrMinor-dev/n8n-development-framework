@@ -1,0 +1,432 @@
+{
+  "name": "[HAIOS]: Intel-Wiki-Query-V1 [L2]",
+  "nodes": [
+    {
+      "id": "ff2ddada-e7ea-4225-afe1-67f9ec04f63c",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "7e6cde71-a99d-406e-bc74-6047f39227ac",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst body = items[0]?.json?.body || {};\nconst business_id = body.business_id;\nconst client = body.client;\nconst query = body.query;\n\nif (!business_id) throw new Error('Missing required field: business_id');\nif (!client) throw new Error('Missing required field: client');\nif (!query) throw new Error('Missing required field: query');\n\nreturn [{ json: { business_id, client, query } }];"
+      }
+    },
+    {
+      "id": "ec26aae3-7d07-4e3f-9c90-2ae27d9dc46e",
+      "name": "List Drive Files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files?q=%27{{DRIVE_ID}}%27+in+parents+and+trashed%3Dfalse&fields=files(id%2Cname%2CmimeType)` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "2110b6d9-f2a9-4623-b57c-7dd23428f65a",
+      "name": "Fan Out Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst files = items[0]?.json?.files || [];\n\n// Filter out PAGE-REGISTRY.md, keep only wiki page files\nconst contentFiles = files.filter(f => f.name !== 'PAGE-REGISTRY.md');\n\nif (contentFiles.length === 0) {\n  throw new Error('No wiki page files found in Drive folder');\n}\n\nreturn contentFiles.map(f => ({\n  json: {\n    file_id: f.id,\n    file_name: f.name,\n    page_name: f.name.replace(/\\.md$/, ''),\n    mime_type: f.mimeType\n  }\n}));"
+      }
+    },
+    {
+      "id": "237dcf53-a68c-4f3c-8248-fbd6c1976754",
+      "name": "Fetch File Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.file_id}?alt=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "41ee97e2-2afe-40b5-bfe8-bc926777bad7",
+      "name": "Aggregate Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const contentItems = $input.all();\nconst fileItems = $('Fan Out Files').all();\n\nconst pages = contentItems.map((item, i) => {\n  const pageName = fileItems[i]?.json?.page_name || ('Page-' + i);\n  // Handle both string and object responses from Drive alt=media\n  const content = typeof item.json === 'string'\n    ? item.json\n    : (item.json.data || JSON.stringify(item.json));\n  return { page_name: pageName, content };\n});\n\nconst pageNames = pages.map(p => p.page_name);\nconst normalizeData = $('Normalize Input').first().json;\n\nreturn [{\n  json: {\n    pages,\n    page_names: pageNames,\n    business_id: normalizeData.business_id,\n    client: normalizeData.client,\n    query: normalizeData.query\n  }\n}];"
+      }
+    },
+    {
+      "id": "7c3aa94d-c47e-4059-b049-3c264cf76581",
+      "name": "Assemble Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst { pages, query, business_id, client, page_names } = items[0].json;\n\n// Build wiki context block\nconst wikiContext = pages.map(p =>\n  '=== ' + p.page_name + ' ===\\n' + p.content\n).join('\\n\\n');\n\nconst systemPrompt = \"You are answering questions from a fractional CTO agency's internal knowledge base.\";\n\nconst userPrompt = 'Wiki pages available:\\n\\n' + wikiContext +\n  '\\n\\nQuestion: ' + query +\n  '\\n\\nInstructions:\\n' +\n  '- Answer using ONLY information from the wiki pages above\\n' +\n  '- Cite which page(s) each claim comes from using [PAGE-NAME] notation\\n' +\n  '- If the wiki pages don\\'t contain enough information to answer, say so explicitly\\n' +\n  '- Be concise and direct -- this is an operational answer, not a narrative\\n\\n' +\n  'Answer:';\n\nconst payload = {\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 2000,\n  system: systemPrompt,\n  messages: [{ role: 'user', content: userPrompt }]\n};\n\nreturn [{\n  json: { business_id, client, query, page_names, payload }\n}];"
+      }
+    },
+    {
+      "id": "23dc3c05-57a3-433a-bbfe-77d477115a97",
+      "name": "Claude API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1540,
+        300
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{ $json.payload }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "238712d1-0d15-4130-82d5-a880634fb498",
+      "name": "Parse + Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst response = items[0].json;\nconst assembleData = $('Assemble Query').first().json;\n\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\nconst answer = response.content?.[0]?.text || '';\nconst inputTokens = response.usage?.input_tokens || 0;\nconst outputTokens = response.usage?.output_tokens || 0;\nconst tokens = inputTokens + outputTokens;\n\nreturn [{\n  json: {\n    answer,\n    tokens_consumed: tokens,\n    business_id: assembleData.business_id,\n    client: assembleData.client,\n    query: assembleData.query,\n    page_names: assembleData.page_names,\n    // pgEscape'd versions for SQL\n    answer_safe: pgEscape(answer),\n    query_safe: pgEscape(assembleData.query),\n    client_safe: pgEscape(assembleData.client),\n    business_id_safe: pgEscape(assembleData.business_id)\n  }\n}];"
+      }
+    },
+    {
+      "id": "8a6c2aa4-b300-4c44-9b1d-894562710235",
+      "name": "Log to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1980,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_wiki_query_log (business_id, client, query, answer, pages_consulted, tokens_consumed, model_used)\nVALUES ('{{ $json.business_id_safe }}', '{{ $json.client_safe }}', '{{ $json.query_safe }}', '{{ $json.answer_safe }}', ARRAY[{{ $json.page_names.map(n => \"'\" + n.replace(/'/g, \"''\") + \"'\").join(',') }}], {{ $json.tokens_consumed }}, 'sonnet')",
+        "options": {}
+      }
+    },
+    {
+      "id": "2eed81c1-58cb-4575-b2f9-e28c9463ca9f",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// after Postgres INSERT, $json = {success:true} -- use explicit node refs\nconst prepared = $('Parse + Prepare').first().json;\n\nreturn [{\n  json: {\n    answer: prepared.answer,\n    pages_consulted: prepared.page_names,\n    query: prepared.query,\n    tokens_consumed: prepared.tokens_consumed\n  }\n}];"
+      }
+    },
+    {
+      "id": "d28b6e64-b944-4109-abd6-f5b6b18e6b9f",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2420,
+        180
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "f03f20af-dc11-40a7-bcc2-524cbf4ef0d8",
+      "name": "HC: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        2420,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp)\nVALUES ('HAIOS-Intel-Wiki-Query', '{{ $workflow.id }}', '{{ $execution.id }}', 'HC: Log', 'HAIOS', 'mrminor', 'ok', jsonb_build_object('tokens', {{ $('Parse + Prepare').first().json.tokens_consumed }}, 'pages', {{ $('Parse + Prepare').first().json.page_names.length }}), NOW())",
+        "options": {}
+      }
+    },
+    {
+      "id": "1e7bbf21-4762-4b03-be10-02f3e06a1856",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        600
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "6dad3170-1dc5-4602-a9cd-0caf378033a6",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        220,
+        600
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp)\nVALUES ('HAIOS-Intel-Wiki-Query', '{{ $workflow.id }}', '{{ $json.execution.id }}', '{{ $json.execution.lastNodeExecuted }}', 'HAIOS', 'mrminor', 'error', '{{ $json.execution.error.message }}', jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'), NOW())",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "List Drive Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Drive Files": {
+      "main": [
+        [
+          {
+            "node": "Fan Out Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fan Out Files": {
+      "main": [
+        [
+          {
+            "node": "Fetch File Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch File Content": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Content": {
+      "main": [
+        [
+          {
+            "node": "Assemble Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Query": {
+      "main": [
+        [
+          {
+            "node": "Claude API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API": {
+      "main": [
+        [
+          {
+            "node": "Parse + Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Prepare": {
+      "main": [
+        [
+          {
+            "node": "Log to DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to DB": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HC: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  }
+}

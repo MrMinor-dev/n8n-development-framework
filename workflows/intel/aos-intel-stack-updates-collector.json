@@ -1,0 +1,744 @@
+{
+  "name": "AOS: Intel - Stack Updates Collector V3 [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 23 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger",
+      "name": "Daily 11pm PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        160
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual",
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1024
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://github.com/n8n-io/n8n/releases.atom",
+        "options": {}
+      },
+      "id": "rss-n8n",
+      "name": "RSS n8n",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "position": [
+        224,
+        112
+      ],
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://github.com/supabase/supabase/discussions/categories/changelog.atom",
+        "options": {}
+      },
+      "id": "rss-supa",
+      "name": "RSS Supabase",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "position": [
+        224,
+        304
+      ],
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://developers.cloudflare.com/changelog/rss/pages.xml",
+        "options": {}
+      },
+      "id": "rss-cf",
+      "name": "RSS Cloudflare",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "position": [
+        224,
+        496
+      ],
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://raw.githubusercontent.com/AshyIsMe/anthropic-rss/main/feed.xml",
+        "options": {}
+      },
+      "id": "rss-anth",
+      "name": "RSS Anthropic",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "position": [
+        224,
+        688
+      ],
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://www.githubstatus.com/history.atom",
+        "options": {}
+      },
+      "id": "rss-gh",
+      "name": "RSS GitHub Status",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "position": [
+        224,
+        880
+      ],
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://elevenlabs.io/docs/changelog",
+        "options": {}
+      },
+      "id": "http-el",
+      "name": "HTTP ElevenLabs",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        224,
+        1072
+      ],
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "updates",
+              "cssSelector": "article h2, article h3",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {
+          "trimValues": true
+        }
+      },
+      "id": "extract",
+      "name": "Extract ElevenLabs",
+      "type": "n8n-nodes-base.html",
+      "position": [
+        448,
+        1072
+      ],
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "_source",
+              "value": "n8n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-n8n",
+      "name": "Set n8n",
+      "type": "n8n-nodes-base.set",
+      "position": [
+        448,
+        112
+      ],
+      "typeVersion": 3.4
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "_source",
+              "value": "supabase",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-supa",
+      "name": "Set Supabase",
+      "type": "n8n-nodes-base.set",
+      "position": [
+        448,
+        304
+      ],
+      "typeVersion": 3.4
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "_source",
+              "value": "cloudflare",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-cf",
+      "name": "Set Cloudflare",
+      "type": "n8n-nodes-base.set",
+      "position": [
+        448,
+        496
+      ],
+      "typeVersion": 3.4
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "_source",
+              "value": "anthropic",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-anth",
+      "name": "Set Anthropic",
+      "type": "n8n-nodes-base.set",
+      "position": [
+        448,
+        688
+      ],
+      "typeVersion": 3.4
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "_source",
+              "value": "github_status",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "set-gh",
+      "name": "Set GitHub",
+      "type": "n8n-nodes-base.set",
+      "position": [
+        448,
+        880
+      ],
+      "typeVersion": 3.4
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst normalized = [];\nfor (const item of items) {\n  const data = item.json;\n  if (data.updates && Array.isArray(data.updates)) {\n    for (const update of data.updates.slice(0, 10)) {\n      if (update && update.trim()) {\n        normalized.push({json: {tool_name: 'elevenlabs', tool_category: 'production', source_type: 'scrape', version: null, release_date: null, change_type: 'feature', impact_level: 'low', title: update.substring(0, 200), summary: update.substring(0, 500), url: 'https://elevenlabs.io/docs/changelog', action_required: 'none', reviewed: false}});\n      }\n    }\n  }\n}\nreturn normalized.length ? normalized : [{json: {skip: true}}];"
+      },
+      "id": "norm-el",
+      "name": "Normalize ElevenLabs",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        672,
+        1072
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "numberInputs": 6
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        896,
+        528
+      ],
+      "id": "c06cae46-9e5e-411c-aacf-350ff62dca0c",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst normalized = [];\nfor (const item of items) {\n  const d = item.json;\n  if (d.skip) continue;\n  if (d.tool_name) { normalized.push(item); continue; }\n  const tool_name = d._source || 'unknown';\n  const link = d.link || d.url || '';\n  const title = d.title || '';\n  const content = d.content || d.summary || d.description || '';\n  let version = null;\n  const vm = title.match(/v?(\\d+\\.\\d+(?:\\.\\d+)?)/i);\n  if (vm) version = vm[1];\n  let change_type = 'feature';\n  const lc = (content + ' ' + title).toLowerCase();\n  if (lc.includes('breaking')) change_type = 'breaking';\n  else if (lc.includes('security') || lc.includes('cve')) change_type = 'security';\n  else if (lc.includes('bug') || lc.includes('fix')) change_type = 'bugfix';\n  else if (lc.includes('incident') || lc.includes('outage')) change_type = 'status';\n  let impact_level = (change_type === 'breaking' || change_type === 'security') ? 'high' : change_type === 'status' ? 'medium' : 'low';\n  let action_required = change_type === 'security' ? 'urgent' : change_type === 'breaking' ? 'review' : 'none';\n  normalized.push({json: {tool_name, tool_category: 'infrastructure', source_type: 'rss', version, release_date: d.pubDate || d.published || null, change_type, impact_level, title: title.substring(0, 500), summary: content.replace(/<[^>]*>/g, '').substring(0, 1000), url: link, action_required, reviewed: false}});\n}\n\nif (normalized.length === 0) {\n  return [{ json: { _no_updates: true } }];\n}\nreturn normalized;"
+      },
+      "id": "normalize",
+      "name": "Normalize All",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1120,
+        592
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_intel_stack_updates (tool_name, tool_category, source_type, version, release_date, change_type, impact_level, title, summary, url, action_required, reviewed)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\nON CONFLICT (tool_name, url) DO UPDATE SET\n  collected_at = NOW(),\n  version = EXCLUDED.version,\n  change_type = EXCLUDED.change_type,\n  impact_level = EXCLUDED.impact_level,\n  title = EXCLUDED.title,\n  summary = EXCLUDED.summary,\n  action_required = EXCLUDED.action_required\nRETURNING *",
+        "options": {
+          "queryReplacement": "={{ [$json.tool_name, $json.tool_category, $json.source_type, $json.version, $json.release_date, $json.change_type, $json.impact_level, $json.title, $json.summary, $json.url, $json.action_required, $json.reviewed] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1344,
+        592
+      ],
+      "id": "0ece9942-aa53-44cb-800f-2a213c51e43b",
+      "name": "Upsert Stack Updates",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, duration_ms, timestamp)\nVALUES (\n  'AOS-Intel-Stack-Updates-Collector',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  'Error: Log',\n  'L2',\n  'aos',\n  'error',\n  '{{ ($json.execution?.error?.message || \"Unknown error\").replace(/\\'/, \"\\'\\'\") }}',\n  '{{ JSON.stringify({ error: ($json.execution?.error?.message || \"Unknown error\"), node: $json.execution?.lastNodeExecuted, timestamp: $now.toISO() }).replace(/\\'/, \"\\'\\'\") }}'::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "id": "error-log",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        224,
+        1296
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1296
+      ],
+      "id": "error-trigger",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, duration_ms, timestamp)\nVALUES (\n  'AOS-Intel-Stack-Updates-Collector',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'L2',\n  'aos',\n  'ok',\n  {{ $json.raw_result_escaped }}::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1792,
+        592
+      ],
+      "id": "e62ff3c5-9762-4c8d-9ebf-e596eede4d06",
+      "name": "Success: Log",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare health check data with pgEscape for Success: Log\nfunction pgEscape(val) {\n  if (val === null || val === undefined) return 'NULL';\n  if (typeof val === 'number') return String(val);\n  const s = typeof val === 'string' ? val : JSON.stringify(val);\n  return \"'\" + s.replace(/'/g, \"''\") + \"'\";\n}\n\n// Detect which path triggered this node\nconst items = $input.all();\nconst isNoUpdates = items.length > 0 && items[0].json._no_updates === true;\n\nconst rawResult = isNoUpdates\n  ? { path: 'no_updates', upserted_count: 0 }\n  : { path: 'updates_collected', upserted_count: items.length };\n\nreturn {\n  json: {\n    raw_result_escaped: pgEscape(JSON.stringify(rawResult))\n  }\n};"
+      },
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        592
+      ],
+      "id": "prepare_hc"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3557b331-482e-4cbf-abe5-5a2790355877",
+              "leftValue": "={{ $json._no_updates }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combineOperation": "all"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        480
+      ],
+      "id": "79d2fba7-c290-4e5c-81aa-023a077418f0",
+      "name": "Any New Items?"
+    }
+  ],
+  "connections": {
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "RSS n8n",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Supabase",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Cloudflare",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Anthropic",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS GitHub Status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS n8n": {
+      "main": [
+        [
+          {
+            "node": "Set n8n",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Supabase": {
+      "main": [
+        [
+          {
+            "node": "Set Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "Set Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Anthropic": {
+      "main": [
+        [
+          {
+            "node": "Set Anthropic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS GitHub Status": {
+      "main": [
+        [
+          {
+            "node": "Set GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP ElevenLabs": {
+      "main": [
+        [
+          {
+            "node": "Extract ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract ElevenLabs": {
+      "main": [
+        [
+          {
+            "node": "Normalize ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set n8n": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Supabase": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Set Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Set Anthropic": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Set GitHub": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Normalize ElevenLabs": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Normalize All",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize All": {
+      "main": [
+        [
+          {
+            "node": "Any New Items?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Stack Updates": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 11pm PT": {
+      "main": [
+        [
+          {
+            "node": "RSS n8n",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Supabase",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Cloudflare",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Anthropic",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS GitHub Status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any New Items?": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert Stack Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "binaryMode": "separate"
+  }
+}

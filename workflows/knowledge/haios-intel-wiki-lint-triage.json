@@ -1,0 +1,839 @@
+{
+  "name": "[HAIOS]: Intel-Wiki-Lint-Triage [L2]",
+  "nodes": [
+    {
+      "id": "n01-schedule",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        200,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 8 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n02-webhook",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        200,
+        400
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "n03-normalize",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst triggered_by = $('Webhook Trigger').isExecuted ? 'webhook' : 'schedule';\nreturn [{ json: { triggered_by } }];"
+      }
+    },
+    {
+      "id": "n04-findreg",
+      "name": "Find Registry File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        700,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "name='PAGE-REGISTRY.md' and '{{DRIVE_ID}}' in parents and trashed=false"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name)"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n05-loadreg",
+      "name": "Load Registry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        950,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.files[0].id}?alt=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "n06-fetchissues",
+      "name": "Fetch Open Issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1200,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, page_name, issue_type, description, severity, status FROM aos_wiki_lint_log WHERE status = 'open' ORDER BY detected_at LIMIT 20",
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "n07-aggregate",
+      "name": "Aggregate Issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "alwaysOutputData": true,
+      "position": [
+        1450,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst regData = $('Load Registry').first()?.json || {};\nconst registryText = regData.data || regData.body || String(regData) || '';\n// Filter empty rows (alwaysOutputData on Postgres emits {} when 0 rows returned)\nconst open_issues = items.map(item => item.json).filter(r => r && r.id);\nreturn [{ json: { open_issues, open_count: open_issues.length, registry_text: String(registryText) } }];"
+      }
+    },
+    {
+      "id": "n08-ifopen",
+      "name": "IF: Any Open?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1700,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.open_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n09-noop",
+      "name": "NoOp",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1950,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n10-classify",
+      "name": "Classify Issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1950,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst { open_issues, registry_text } = items[0].json;\nreturn open_issues.map(issue => ({ json: { ...issue, registry_text } }));"
+      }
+    },
+    {
+      "id": "n11-haiku",
+      "name": "Claude Haiku - Classify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2200,
+        160
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 300, system: 'You are an editorial assistant reviewing lint issues in an AI strategy wiki. Classify each issue as real_issue (genuine problem needing a fix) or false_positive (no fix needed). Respond with JSON only, no other text: {\"classification\":\"real_issue\",\"reason\":\"brief explanation\"} or {\"classification\":\"false_positive\",\"reason\":\"brief explanation\"}', messages: [{ role: 'user', content: `Lint issue to classify:\\nPage: ${$json.page_name}\\nType: ${$json.issue_type}\\nDescription: ${$json.description}\\nSeverity: ${$json.severity}\\n\\nPage registry context (for reference):\\n${($json.registry_text || '').slice(0, 2000)}` }] }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n12-parse",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2450,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const d = $input.item.json;\nlet raw = (d.content && d.content[0] && d.content[0].text) ? d.content[0].text : '';\nraw = raw.replace(/```json\\s*/g, '').replace(/```\\s*/g, '').trim();\nlet classification = 'real_issue';\nlet reason = 'parse error - defaulting to real_issue';\ntry { const p = JSON.parse(raw); classification = p.classification || 'real_issue'; reason = p.reason || ''; } catch(e) {}\n// Use original lint issue data from before Claude ran (preserves id UUID, not Claude msg id)\nconst orig = $('Classify Issues').item.json;\nreturn { json: { ...orig, classification, reason } };"
+      }
+    },
+    {
+      "id": "n13-iffp",
+      "name": "IF: False Positive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2700,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.classification }}",
+              "rightValue": "false_positive",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n14-autodismiss",
+      "name": "Update: Auto-Dismiss",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "alwaysOutputData": true,
+      "position": [
+        2950,
+        60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_wiki_lint_log SET status = 'auto_dismissed', dismiss_reason = '{{ $json.reason.replace(/'/g, \"''\") }}', triaged_at = NOW() WHERE id = '{{ $json.id }}'::uuid",
+        "options": {}
+      }
+    },
+    {
+      "id": "n15-genaction",
+      "name": "Generate Action File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2950,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const d = $input.item.json;\nconst idShort = String(d.id).replace(/-/g, '').slice(0, 8);\nconst filename = `LINT-ACTION-${idShort}.md`;\nconst content = `---\nissue_id: ${d.id}\npage_name: ${d.page_name}\nissue_type: ${d.issue_type}\nseverity: ${d.severity}\nstatus: cc_prompt_ready\ntriaged_at: ${new Date().toISOString()}\n---\n\n# Lint Action: ${d.issue_type}\n\n**Page:** ${d.page_name}\n**Severity:** ${d.severity}\n**Issue:** ${d.description}\n\n**Classification:** ${d.classification}\n**Reason:** ${d.reason}\n\n## Action Required\n\nReview this lint issue and apply the appropriate fix to the wiki page.\n`;\nreturn { json: { ...d, action_filename: filename, action_content: content } };"
+      }
+    },
+    {
+      "id": "n16-findfolder",
+      "name": "Find lint-fixes Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3200,
+        280
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files/{{DRIVE_ID}}?fields=id,name",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "n17-createfile",
+      "name": "Create Drive File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3450,
+        280
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Generate Action File').item.json.action_filename, parents: $json.id ? [$json.id] : [], mimeType: 'text/markdown' }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n18-upload",
+      "name": "Upload File Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3700,
+        280
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://www.googleapis.com/upload/drive/v3/files/${$json.id}?uploadType=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "string",
+        "body": "={{ $('Generate Action File').item.json.action_content }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n19-ccready",
+      "name": "Update: CC Prompt Ready",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "alwaysOutputData": true,
+      "position": [
+        3950,
+        280
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_wiki_lint_log SET status = 'cc_prompt_ready', cc_prompt_path = $1, triaged_at = NOW() WHERE id = $2",
+        "options": {
+          "queryReplacement": "={{ [$('Generate Action File').item.json.action_filename, $('Generate Action File').item.json.id] }}"
+        }
+      }
+    },
+    {
+      "id": "n20-merge",
+      "name": "Merge Branches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        4200,
+        160
+      ],
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "n21-preparehc",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4450,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst agg = $('Aggregate Issues').first()?.json || {};\nconst norm = $('Normalize Input').first()?.json || {};\nconst rawResult = JSON.stringify({ triggered_by: norm.triggered_by || 'unknown', open_count: agg.open_count || 0, processed: items.length });\nreturn [{ json: { raw_result_safe: pgEscape(rawResult) } }];"
+      }
+    },
+    {
+      "id": "n22-successlog",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4700,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Wiki-Lint-Triage',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      }
+    },
+    {
+      "id": "n23-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        4950,
+        300
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "n24-errtrig",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        620
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n25-errlog",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        460,
+        620
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Intel-Wiki-Lint-Triage',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'),\n  NOW()\n)",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Find Registry File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Registry File": {
+      "main": [
+        [
+          {
+            "node": "Load Registry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Registry": {
+      "main": [
+        [
+          {
+            "node": "Fetch Open Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Open Issues": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Issues": {
+      "main": [
+        [
+          {
+            "node": "IF: Any Open?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Any Open?": {
+      "main": [
+        [
+          {
+            "node": "Classify Issues",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NoOp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Issues": {
+      "main": [
+        [
+          {
+            "node": "Claude Haiku - Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Haiku - Classify": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "IF: False Positive?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: False Positive?": {
+      "main": [
+        [
+          {
+            "node": "Update: Auto-Dismiss",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Action File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update: Auto-Dismiss": {
+      "main": [
+        [
+          {
+            "node": "Merge Branches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Action File": {
+      "main": [
+        [
+          {
+            "node": "Find lint-fixes Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find lint-fixes Folder": {
+      "main": [
+        [
+          {
+            "node": "Create Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Drive File": {
+      "main": [
+        [
+          {
+            "node": "Upload File Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload File Content": {
+      "main": [
+        [
+          {
+            "node": "Update: CC Prompt Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update: CC Prompt Ready": {
+      "main": [
+        [
+          {
+            "node": "Merge Branches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Branches": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NoOp": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success: Log": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed"
+  }
+}

@@ -1,0 +1,1652 @@
+{
+  "name": "[AOS]: Infra-Site-Restore [L2]",
+  "description": "Site reliability auto-restore workflow: validates site failure, reverts GitHub Pages repo to last-known-good commit, reconciles published blog topic queue, and alerts via Slack.",
+  "nodes": [
+    {
+      "id": "fa844ebf-78c7-4f73-827e-c61ef8d00133",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "id": "13e21072-7e65-49ef-b57f-3748c41bf001",
+      "name": "Code: Init Run State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst body = items[0] && items[0].json && items[0].json.body ? items[0].json.body : {};\nconst sd = $getWorkflowStaticData(\"global\");\nsd.reconcileCount = 0;\nsd.headSha = null;\nsd.targetSha = null;\nsd.newCommitSha = null;\nsd.triggerSource = body.trigger || \"unknown\";\nsd.failureReason = body.failure_reason || \"\";\nreturn [{ json: {\n  trigger: body.trigger || \"unknown\",\n  failure_reason: body.failure_reason || \"\",\n  target_commit: body.target_commit || null,\n  execution_id: $execution.id\n} }];"
+      }
+    },
+    {
+      "id": "0fd19f7c-b3c0-4596-adf9-f8bfc72c21dd",
+      "name": "Postgres: Read Site State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM haios_site_state WHERE business_id = 'mrminor' LIMIT 1",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "c483b706-1d30-47c6-b7ee-bce6bac73dc6",
+      "name": "Code: Check Cool-down",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst state = items[0] ? items[0].json : {};\nconst lastRestore = state.last_restore_at ? new Date(state.last_restore_at) : null;\nconst cooldownMs = 15 * 60 * 1000;\nconst cooldownActive = !!(lastRestore && (Date.now() - lastRestore.getTime()) < cooldownMs);\nreturn [{ json: {\n  cooldown_active: cooldownActive,\n  restore_count_24h: state.restore_count_24h || 0,\n  last_restore_at: state.last_restore_at || null,\n  last_known_good_commit: state.last_known_good_commit || null,\n  current_state: state.current_state || \"unknown\"\n} }];"
+      }
+    },
+    {
+      "id": "705a34ea-3b05-4fb3-9085-cd6c0371ca11",
+      "name": "IF: Cool-down Active?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.cooldown_active }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "7049d2dc-e076-4ef7-9e5b-6b44438f3972",
+      "name": "Slack: Alert Cool-down",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        224
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "messageType": "text",
+        "text": "=:warning: Site-Restore cool-down active (last restore < 15 min ago). Trigger: {{ $(\"Code: Init Run State\").first().json.trigger }}. No action taken. Run: {{ $(\"Code: Init Run State\").first().json.execution_id }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "48d0252c-8d3c-4c22-bbff-06a0f95252f9",
+      "name": "Respond: Cool-down Exit",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1344,
+        224
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "34e2c0f4-060b-4320-8ed3-61c478b0dc37",
+      "name": "Code: Check 24h Cap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst data = items[0] ? items[0].json : {};\nconst lastRestore = data.last_restore_at ? new Date(data.last_restore_at) : null;\nconst windowMs = 24 * 60 * 60 * 1000;\nconst withinWindow = !!(lastRestore && (Date.now() - lastRestore.getTime()) < windowMs);\nconst effectiveCount = withinWindow ? (data.restore_count_24h || 0) : 0;\nconst capHit = effectiveCount >= 5;\nreturn [{ json: { ...data, cap_hit: capHit, effective_count_24h: effectiveCount } }];"
+      }
+    },
+    {
+      "id": "70e08771-44f6-42c4-9ebe-5258c8dd86cc",
+      "name": "IF: Cap Hit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1344,
+        416
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.cap_hit }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "befd1a7f-71d6-491b-8fa4-cd5c383d1cbe",
+      "name": "Slack: Alert Cap Hit",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1568,
+        320
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "messageType": "text",
+        "text": "=:rotating_light: SITE RESTORE FAILED / CAP HIT\n24h auto-restore cap (5) reached. Manual intervention needed.\nTrigger: {{ $(\"Code: Init Run State\").first().json.trigger }}\nRun: {{ $(\"Code: Init Run State\").first().json.execution_id }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "54ed9833-3242-47a5-8c85-b64fb2aa28fd",
+      "name": "Respond: Cap Exit",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1792,
+        320
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "4169c7d9-d2a8-4267-984f-ad012065b978",
+      "name": "HTTP: Check Site Root",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1568,
+        512
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "cc840678-c3dc-43d2-b52d-f68ea6b0adcd",
+      "name": "HTTP: Check Blog Index",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1792,
+        512
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/blog/",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "20f4fe6c-c870-4548-a37f-6a3be6673e64",
+      "name": "HTTP: Check Pages Build",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2016,
+        512
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/pages/builds/latest",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "8f0038e1-5f34-4178-bf00-d6542f7edb65",
+      "name": "Code: Confirm Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        512
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const rootResp = $(\"HTTP: Check Site Root\").first().json;\nconst blogResp = $(\"HTTP: Check Blog Index\").first().json;\nconst pagesResp = $(\"HTTP: Check Pages Build\").first().json;\nconst rootOk = rootResp.statusCode >= 200 && rootResp.statusCode < 400;\nconst blogOk = blogResp.statusCode >= 200 && blogResp.statusCode < 400;\nconst details = [];\nif (!rootOk) details.push(\"site root \" + rootResp.statusCode);\nif (!blogOk) details.push(\"blog index \" + blogResp.statusCode);\nconst failure_confirmed = !rootOk && !blogOk;\nreturn [{ json: {\n  failure_confirmed,\n  check_details: details.join(\", \") || \"all checks passed\"\n} }];"
+      }
+    },
+    {
+      "id": "f347f408-49aa-4778-9d43-0af6d155b94b",
+      "name": "IF: Failure Confirmed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2464,
+        512
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.failure_confirmed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "7241dd33-9cf4-4502-a164-bc0dae62e30e",
+      "name": "Code: Resolve Target SHA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const stateRow = $(\"Postgres: Read Site State\").first().json;\nconst init = $(\"Code: Init Run State\").first().json;\nconst lastGood = stateRow.last_known_good_commit;\nconst webhookTarget = init.target_commit;\nconst targetSha = (lastGood && lastGood !== \"\") ? lastGood : (webhookTarget || \"HEAD~1\");\nconst sd = $getWorkflowStaticData(\"global\");\nsd.targetSha = targetSha;\nreturn [{ json: {\n  target_sha: targetSha,\n  trigger: init.trigger,\n  failure_reason: init.failure_reason,\n  execution_id: init.execution_id\n} }];"
+      }
+    },
+    {
+      "id": "254813b8-16da-4a96-88c8-4e458cf0179b",
+      "name": "HTTP: Get HEAD Commit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2912,
+        416
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/commits/HEAD",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "d3092e43-86d5-4e18-ab90-a95afac18dc3",
+      "name": "HTTP: Get Target Tree",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3136,
+        416
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/commits/${$(\"Code: Resolve Target SHA\").first().json.target_sha}` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "b2e1104d-fcac-4212-8bb4-a8e54fd9917c",
+      "name": "HTTP: Create Commit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3360,
+        416
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/git/commits",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: \"rollback: auto-restore to \" + $(\"Code: Resolve Target SHA\").first().json.target_sha.substring(0,7) + \" (trigger: \" + $(\"Code: Resolve Target SHA\").first().json.trigger + \")\\n\\nFailure reason: \" + $(\"Code: Resolve Target SHA\").first().json.failure_reason + \"\\n\\nRun: \" + $(\"Code: Resolve Target SHA\").first().json.execution_id, tree: $(\"HTTP: Get Target Tree\").first().json.commit.tree.sha, parents: [$(\"HTTP: Get HEAD Commit\").first().json.sha] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "e3ba3e68-5db3-4ad0-bce6-401a69f4af41",
+      "name": "HTTP: Update Ref",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3584,
+        416
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/git/refs/heads/main",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ sha: $(\"HTTP: Create Commit\").first().json.sha, force: false }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "6647d6dd-b76c-4a80-93cb-777d05d82c23",
+      "name": "Code: Validate Refs Updated",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3808,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const refResp = $input.first().json;\nconst newCommitSha = $(\"HTTP: Create Commit\").first().json.sha;\nconst updatedSha = refResp.object && refResp.object.sha;\nif (!updatedSha || updatedSha !== newCommitSha) {\n  throw new Error(\"Ref update verification failed: expected \" + newCommitSha + \" got \" + updatedSha);\n}\nconst sd = $getWorkflowStaticData(\"global\");\nsd.newCommitSha = newCommitSha;\nsd.headSha = $(\"HTTP: Get HEAD Commit\").first().json.sha;\nreturn [{ json: {\n  new_commit_sha: newCommitSha,\n  head_sha: sd.headSha,\n  target_sha: $(\"Code: Resolve Target SHA\").first().json.target_sha,\n  trigger: $(\"Code: Resolve Target SHA\").first().json.trigger,\n  failure_reason: $(\"Code: Resolve Target SHA\").first().json.failure_reason,\n  execution_id: $(\"Code: Resolve Target SHA\").first().json.execution_id\n} }];"
+      }
+    },
+    {
+      "id": "cb7dfb09-29ab-4a7b-b334-9b6efcb948cc",
+      "name": "Wait: 90 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4032,
+        416
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 90,
+        "unit": "seconds"
+      },
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "id": "6f054b93-c225-4f10-aa96-e34c220894b7",
+      "name": "HTTP: Recheck Site Root",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4256,
+        416
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "155eb0b0-9c87-4194-9159-7edbbbca860e",
+      "name": "HTTP: Recheck Blog Index",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4480,
+        416
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/blog/",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "f37cb09a-49c6-454d-852f-9bf5b811258d",
+      "name": "HTTP: Recheck Pages Build",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4704,
+        416
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/pages/builds/latest",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "24387941-2b6c-4578-be7c-5d1211d8626d",
+      "name": "Code: Re-validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4928,
+        416
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const rootResp = $(\"HTTP: Recheck Site Root\").first().json;\nconst blogResp = $(\"HTTP: Recheck Blog Index\").first().json;\nconst pagesResp = $(\"HTTP: Recheck Pages Build\").first().json;\nconst rootOk = rootResp.statusCode >= 200 && rootResp.statusCode < 400;\nconst blogOk = blogResp.statusCode >= 200 && blogResp.statusCode < 400;\nconst siteHealthy = rootOk && blogOk;\nconst validated = $(\"Code: Validate Refs Updated\").first().json;\nreturn [{ json: {\n  site_healthy: siteHealthy,\n  new_commit_sha: validated.new_commit_sha,\n  head_sha: validated.head_sha,\n  target_sha: validated.target_sha,\n  trigger: validated.trigger,\n  failure_reason: validated.failure_reason,\n  execution_id: validated.execution_id\n} }];"
+      }
+    },
+    {
+      "id": "200fd733-b489-48d5-9ca7-70d3cdad2bdc",
+      "name": "IF: Site Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5152,
+        416
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.site_healthy }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "1bb66ec2-0480-4db3-aa42-137e08f6f565",
+      "name": "Postgres: Select Published Topics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        5376,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT topic_id, publish_url, publish_ts FROM agency_blog_topic_queue WHERE status = 'published' AND business_id = 'mrminor'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "701a58d7-0dbf-4566-8a87-76e8fecdc8f5",
+      "name": "Postgres: Update Site State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        5824,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_site_state\nSET current_state = 'ok',\n    last_restore_at = NOW(),\n    restore_count_24h = CASE\n      WHEN last_restore_at IS NULL OR (NOW() - last_restore_at) > INTERVAL '24 hours'\n      THEN 1\n      ELSE restore_count_24h + 1\n    END,\n    updated_at = NOW()\nWHERE business_id = 'mrminor'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "19faa39a-9e6a-431b-b3e3-fdc2d243a1d8",
+      "name": "Code: Prepare HC + Slack Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6048,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const pgEscape = (s) => String(s == null ? \"\" : s).replace(/'/g, \"''\");\nconst sd = $getWorkflowStaticData(\"global\");\nconst validated = $(\"Code: Validate Refs Updated\").first().json;\nconst init = $(\"Code: Init Run State\").first().json;\nconst reconciledCount = sd.reconcileCount || 0;\nconst headSha = validated.head_sha || \"\";\nconst targetSha = validated.target_sha || \"\";\nconst newCommitSha = validated.new_commit_sha || \"\";\nconst slackMsg =\n  \":white_check_mark: Site restored.\\n\" +\n  \"Trigger: \" + (validated.trigger || \"?\") + \" (\" + (validated.failure_reason || \"\") + \")\\n\" +\n  \"Reverted: \" + headSha.substring(0,7) + \" -> \" + targetSha.substring(0,7) + \"\\n\" +\n  \"Restore commit: \" + newCommitSha.substring(0,7) + \"\\n\" +\n  \"Reconciled queue rows: \" + reconciledCount + \"\\n\" +\n  \"Run: \" + (validated.execution_id || init.execution_id || \"\");\nconst rawResult = JSON.stringify({\n  trigger: validated.trigger,\n  head_sha: headSha,\n  target_sha: targetSha,\n  new_commit_sha: newCommitSha,\n  reconciled_count: reconciledCount\n});\nreturn [{ json: {\n  slack_message: slackMsg,\n  execution_id: pgEscape(validated.execution_id || init.execution_id || \"\"),\n  raw_result_safe: pgEscape(rawResult)\n} }];"
+      }
+    },
+    {
+      "id": "47070c68-c024-41fa-ad5e-1026c2417c05",
+      "name": "Slack: Alert Success",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        6272,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "messageType": "text",
+        "text": "={{ $json.slack_message }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "ca3d475f-9d24-4d86-b244-85a2d74da9e7",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6496,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst hcData = $(\"Code: Prepare HC + Slack Data\").first().json;\nreturn [{ json: {\n  execution_id: hcData.execution_id,\n  raw_result_safe: hcData.raw_result_safe\n} }];"
+      }
+    },
+    {
+      "id": "2c6e7575-6ba5-430e-882f-8bcf53952033",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'AOS-Infra-Site-Restore',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution_id }}',\n  'Success: Log',\n  'AOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "c849925a-80c8-4342-a513-234f295bf90a",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        6944,
+        0
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "3dced4ff-004f-43c7-96c2-b9554eba03a9",
+      "name": "Code: Prepare Batch Item",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5824,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const d = item.json;\n  if (!d.topic_id) return null;\n  const url = (d.publish_url || \"\").replace(/\\/$/, \"\");\n  const parts = url.split(\"/\");\n  const slug = parts[parts.length - 1] || \"\";\n  let date = \"\";\n  if (d.publish_ts) {\n    date = new Date(d.publish_ts).toISOString().slice(0, 10);\n  } else if (parts.length >= 4) {\n    date = [parts[parts.length - 4], parts[parts.length - 3], parts[parts.length - 2]].join(\"-\");\n  }\n  const filename = date && slug ? date + \"-\" + slug + \".md\" : null;\n  return { json: { ...d, _filename: filename, _slug: slug } };\n}).filter(i => i !== null);"
+      }
+    },
+    {
+      "id": "e6a6412b-a7c7-47e8-a37e-2c06f0b0859e",
+      "name": "HTTP: Check File Exists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        6048,
+        272
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/contents/_posts/${$json._filename}` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "c86ee5a5-bf63-4720-95cd-0352cdcce6d9",
+      "name": "SplitInBatches: Published Topics",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        5600,
+        320
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "9cc0370a-52fd-411f-8cfa-92fa87d6ce5f",
+      "name": "Postgres: Mark Publish Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        6272,
+        272
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE agency_blog_topic_queue\nSET status = 'publish_failed',\n    publish_failure_reason = 'reverted by Site-Restore at SHA {{ $('Code: Validate Refs Updated').first().json.new_commit_sha }}',\n    updated_at = NOW()\nWHERE topic_id = '{{ $json.topic_id }}'::uuid\n  AND status = 'published'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "ca848f6d-9adb-41cc-8367-5f54aad198ca",
+      "name": "Code: Increment Reconcile Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6496,
+        336
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData(\"global\");\nsd.reconcileCount = (sd.reconcileCount || 0) + 1;\nreturn $input.all();"
+      }
+    },
+    {
+      "id": "7d976a3b-9ab3-4480-8cef-44f2b0ec3fbf",
+      "name": "Slack: Alert Restore Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        5376,
+        608
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "messageType": "text",
+        "text": "=:rotating_light: SITE RESTORE FAILED\nSite still broken after revert. Manual intervention needed.\nTrigger: {{ $json.trigger }}\nRevert commit: {{ $json.new_commit_sha ? $json.new_commit_sha.substring(0,7) : \"unknown\" }}\nRun: {{ $json.execution_id }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "90e7d950-1838-40ae-ba16-2bbd2f1c5248",
+      "name": "Postgres: Update State (Down)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        5600,
+        608
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_site_state SET current_state = 'down', last_check_at = NOW(), updated_at = NOW() WHERE business_id = 'mrminor'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "35aa0ded-9fe1-46c7-9257-f4f32653149a",
+      "name": "Respond: Restore Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        5824,
+        608
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "84c561a7-c81a-451a-9020-77bca7a69a04",
+      "name": "Code: Prepare False Alarm HC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        608
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const pgEscape = (s) => String(s == null ? \"\" : s).replace(/'/g, \"''\");\nconst init = $(\"Code: Init Run State\").first().json;\nconst rawResult = JSON.stringify({ trigger: init.trigger, result: \"false_alarm\" });\nreturn [{ json: {\n  execution_id: pgEscape(init.execution_id || \"\"),\n  raw_result_safe: pgEscape(rawResult)\n} }];"
+      }
+    },
+    {
+      "id": "4729cbfa-1c29-44c8-b8de-b79898e6c229",
+      "name": "Success: Log (False Alarm)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        2912,
+        608
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'AOS-Infra-Site-Restore',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution_id }}',\n  'Success: Log (False Alarm)',\n  'AOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "33f69943-6e0b-4c39-b94e-40a911fe68c8",
+      "name": "Respond: False Alarm",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3136,
+        608
+      ],
+      "parameters": {
+        "respondWith": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "2669616e-ef46-4a64-9763-f7e2ec5455c7",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        832
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "154dd003-da86-4979-a997-a02052ecb0c6",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        224,
+        832
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'AOS-Infra-Site-Restore',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'AOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message.replace(/'/g, \"''\") }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/'/g, \"''\") }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code: Init Run State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Init Run State": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Read Site State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Read Site State": {
+      "main": [
+        [
+          {
+            "node": "Code: Check Cool-down",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check Cool-down": {
+      "main": [
+        [
+          {
+            "node": "IF: Cool-down Active?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Cool-down Active?": {
+      "main": [
+        [
+          {
+            "node": "Slack: Alert Cool-down",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Check 24h Cap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert Cool-down": {
+      "main": [
+        [
+          {
+            "node": "Respond: Cool-down Exit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check 24h Cap": {
+      "main": [
+        [
+          {
+            "node": "IF: Cap Hit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Cap Hit?": {
+      "main": [
+        [
+          {
+            "node": "Slack: Alert Cap Hit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP: Check Site Root",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert Cap Hit": {
+      "main": [
+        [
+          {
+            "node": "Respond: Cap Exit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Check Site Root": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Check Blog Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Check Blog Index": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Check Pages Build",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Check Pages Build": {
+      "main": [
+        [
+          {
+            "node": "Code: Confirm Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Confirm Failure": {
+      "main": [
+        [
+          {
+            "node": "IF: Failure Confirmed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Failure Confirmed?": {
+      "main": [
+        [
+          {
+            "node": "Code: Resolve Target SHA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Prepare False Alarm HC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Resolve Target SHA": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Get HEAD Commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Get HEAD Commit": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Get Target Tree",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Get Target Tree": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Create Commit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Create Commit": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Update Ref",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Update Ref": {
+      "main": [
+        [
+          {
+            "node": "Code: Validate Refs Updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Validate Refs Updated": {
+      "main": [
+        [
+          {
+            "node": "Wait: 90 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait: 90 Seconds": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Recheck Site Root",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Recheck Site Root": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Recheck Blog Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Recheck Blog Index": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Recheck Pages Build",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Recheck Pages Build": {
+      "main": [
+        [
+          {
+            "node": "Code: Re-validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Re-validate": {
+      "main": [
+        [
+          {
+            "node": "IF: Site Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Site Healthy?": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Select Published Topics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: Alert Restore Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Select Published Topics": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches: Published Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Update Site State": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare HC + Slack Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare HC + Slack Data": {
+      "main": [
+        [
+          {
+            "node": "Slack: Alert Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert Success": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success: Log": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare Batch Item": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Check File Exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Check File Exists": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches: Published Topics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres: Mark Publish Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SplitInBatches: Published Topics": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Update Site State",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Prepare Batch Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Mark Publish Failed": {
+      "main": [
+        [
+          {
+            "node": "Code: Increment Reconcile Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Increment Reconcile Count": {
+      "main": [
+        [
+          {
+            "node": "SplitInBatches: Published Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert Restore Failed": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Update State (Down)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Update State (Down)": {
+      "main": [
+        [
+          {
+            "node": "Respond: Restore Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare False Alarm HC": {
+      "main": [
+        [
+          {
+            "node": "Success: Log (False Alarm)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success: Log (False Alarm)": {
+      "main": [
+        [
+          {
+            "node": "Respond: False Alarm",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "{{WORKFLOW_ID}}"
+  }
+}

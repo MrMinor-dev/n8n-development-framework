@@ -1,0 +1,238 @@
+{
+  "name": "HAIOS: Slack Outbound V3 [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        304
+      ],
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json.body || $input.first().json;\n\nconst messageType = input.message_type || 'status';\nconst content = input.content || 'No content provided';\nconst severity = input.severity || 'info';\nconst metadata = input.metadata || {};\nconst sessionNumber = input.session_number || null;\n\n// Emoji mapping\nconst typeEmoji = {\n  alert: ':rotating_light:',\n  status: ':white_check_mark:',\n  question: ':question:',\n  digest: ':newspaper:',\n  error: ':x:',\n  success: ':tada:'\n};\n\nconst severityEmoji = {\n  critical: ':red_circle:',\n  warning: ':warning:',\n  info: ':information_source:',\n  success: ':white_check_mark:'\n};\n\n// Build message\nconst emoji = typeEmoji[messageType] || ':robot_face:';\nconst sevEmoji = severity !== 'info' ? ` ${severityEmoji[severity] || ''}` : '';\nconst sessionTag = sessionNumber ? ` (S${sessionNumber})` : '';\nconst header = `${emoji}${sevEmoji} *COO ${messageType.charAt(0).toUpperCase() + messageType.slice(1)}*${sessionTag}`;\n\nlet formattedMessage = `${header}\\n\\n${content}`;\n\n// Add metadata if present\nif (Object.keys(metadata).length > 0) {\n  const metaLines = Object.entries(metadata).map(([k, v]) => `â€¢ ${k}: ${v}`).join('\\n');\n  formattedMessage += `\\n\\n_Details:_\\n${metaLines}`;\n}\n\nreturn [{\n  json: {\n    formatted_message: formattedMessage,\n    message_type: messageType,\n    severity: severity,\n    timestamp: new Date().toISOString(),\n    original_content: content\n  }\n}];"
+      },
+      "id": "format",
+      "name": "Format Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        304
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "{{SLACK_ID}}",
+          "mode": "id"
+        },
+        "text": "={{ $json.formatted_message }}",
+        "otherOptions": {}
+      },
+      "id": "slack",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        304
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const slackResponse = $input.first().json;\nconst formatData = $node['Format Message'].json;\n\nreturn [{\n  json: {\n    success: true,\n    message_ts: slackResponse.ts,\n    channel: slackResponse.channel,\n    message_type: formatData.message_type,\n    timestamp: formatData.timestamp\n  }\n}];"
+      },
+      "id": "response",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        304
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        528
+      ],
+      "id": "1e959be4-6f0d-4cc7-8a9b-76f8e788ddea",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Slack-Outbound',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  'Error: Log',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'),\n  NOW()\n)"
+      },
+      "id": "bf3cae37-751a-4d71-aee4-d7a441842030",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        224,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Slack-Outbound',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)"
+      },
+      "id": "ecc6039e-b4fb-4610-a594-1c7b8fb4ee8e",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1120,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem"
+      },
+      "id": "ac45a3b3-2bef-48ab-839d-a5d2a8a01096",
+      "name": "Return Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\nconst rawResult = JSON.stringify({\n  message_ts: $json.message_ts || null,\n  channel: $json.channel || null,\n  message_type: $json.message_type || null\n});\n\nreturn [{ json: { raw_result_safe: pgEscape(rawResult) } }];"
+      },
+      "id": "1fd50b78-9d5c-4699-88ec-47c35f3a68fa",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Format Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Message": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Return Response",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed"
+  }
+}

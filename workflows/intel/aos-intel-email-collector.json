@@ -1,0 +1,426 @@
+{
+  "name": "AOS: Intel - Email Collector [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily midnight PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "id": "ce125b80-6234-4dc8-a70b-6bb2e6c267d6"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, layer, business_id, state, node_name, raw_result, workflow_id, execution_id, timestamp\n)\nVALUES (\n  'AOS-Intel-Email-Collector',\n  'AOS',\n  'mrminor',\n  'ok',\n  'PG: Schedule Heartbeat OK',\n  jsonb_build_object('heartbeat', true, 'workflow_id', '{{ $workflow.id }}'),\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "name": "PG: Schedule Heartbeat OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "id": "de6f5da4-26bf-41dd-b38a-8d4a7b0814de"
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.emailSignalsCount = 0;\nreturn [{ json: { initialized: true, ts: new Date().toISOString() } }];"
+      },
+      "name": "Init Run State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        400
+      ],
+      "id": "627eb08a-7787-4ff6-8e3f-3f5f1dcb01b6"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst staticData = $getWorkflowStaticData('global');\nconst lastRun = staticData.lastEmailCollectedAt\n  || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();\nreturn items.map(item => ({ json: { ...item.json, emailQuerySince: lastRun } }));"
+      },
+      "name": "Compute Email Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        400
+      ],
+      "onError": "continueErrorOutput",
+      "id": "9b8888ab-eced-48d8-8b8f-6c4c6c9b1b27"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT email_id, from_address, subject, snippet, category, created_at\nFROM aos_email_log\nWHERE category IN ('platform', 'vendor', 'action')\n  AND created_at > $1\nORDER BY created_at ASC",
+        "options": {
+          "queryReplacement": "={{ [$json.emailQuerySince] }}"
+        }
+      },
+      "name": "Fetch Platform/Vendor/Action Emails",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "id": "b04a3365-3ed0-4ab3-b40f-af16b11372eb"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst staticData = $getWorkflowStaticData('global');\nconst signals = [];\nconst BLOCKED_SENDERS = [\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n  '{{EMAIL}}',\n];\n\nfunction categoryToTypes(cat) {\n  if (cat === 'platform') return { sourceType: 'email_platform', dataClass: 'platform_update' };\n  if (cat === 'vendor')   return { sourceType: 'email_vendor',   dataClass: 'vendor_communication' };\n  if (cat === 'action')   return { sourceType: 'email_action',   dataClass: 'action_required' };\n  return null;\n}\n\nfor (const item of items) {\n  if (item.json._empty) continue;\n  const e = item.json;\n  const fromAddr = (e.from_address || '').toLowerCase();\n  if (BLOCKED_SENDERS.some(b => fromAddr.includes(b.toLowerCase()))) continue;\n  const types = categoryToTypes(e.category);\n  if (!types) continue;\n  signals.push({ json: {\n    business_id: 'mrminor',\n    source_type: types.sourceType,\n    data_class: types.dataClass,\n    source_id: e.email_id,\n    title: e.subject,\n    content: (e.subject || '') + '\\n\\n' + (e.snippet || ''),\n    author: e.from_address,\n    signal_class: 'first_party',\n    metadata: JSON.stringify({\n      from_address: e.from_address,\n      category: e.category,\n      email_created_at: e.created_at\n    })\n  }});\n}\n\nstaticData.emailSignalsCount = signals.length;\nreturn signals.length > 0 ? signals : [{ json: { _empty: true } }];"
+      },
+      "name": "Normalize Email Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        400
+      ],
+      "onError": "continueErrorOutput",
+      "id": "04145312-41ac-4df9-84be-85aa0aacb837"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "e131adc2-9436-4944-893c-d82ab33af2cc",
+              "leftValue": "={{ $json._empty }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Filter Empty",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        400
+      ],
+      "onError": "continueErrorOutput",
+      "id": "68c7a79d-aebd-4225-8e03-b7a40f016696"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const j = item.json;\n  const esc = (s) => String(s ?? '').replace(/'/g, \"''\");\n  return { json: { ...j,\n    title_safe: esc(j.title),\n    content_safe: esc(j.content),\n    author_safe: esc(j.author),\n    metadata_raw: j.metadata\n  }};\n});"
+      },
+      "name": "pgEscape Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        280
+      ],
+      "onError": "continueErrorOutput",
+      "id": "c4a87387-a7cb-46eb-b650-81a351895487"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_intel_raw_signals\n  (business_id, source_type, data_class, source_id, title, content, author, signal_class, metadata)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)\nON CONFLICT (source_type, source_id) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ [$json.business_id, $json.source_type, $json.data_class, $json.source_id, $json.title_safe, $json.content_safe, $json.author_safe, $json.signal_class, $json.metadata_raw] }}"
+        }
+      },
+      "name": "Upsert Email Signals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1680,
+        280
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "id": "1602aa4c-746a-46fd-b66b-5f6946b3ecea"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst staticData = $getWorkflowStaticData('global');\nstaticData.lastEmailCollectedAt = new Date().toISOString();\nreturn items;"
+      },
+      "name": "Update Static Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        280
+      ],
+      "onError": "continueErrorOutput",
+      "id": "b82b5f90-4bc3-4185-92eb-27f8b0a690da"
+    },
+    {
+      "parameters": {},
+      "name": "Merge Email Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        2160,
+        400
+      ],
+      "id": "5d8d58c9-fa83-4b7a-8828-30cd48d9d479"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst staticData = $getWorkflowStaticData('global');\nreturn [{\n  json: {\n    email_signals_collected: staticData.emailSignalsCount ?? 0,\n    status: 'ok',\n    workflow_id: $workflow.id,\n    execution_id: $execution.id\n  }\n}];"
+      },
+      "name": "Aggregate Run Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        400
+      ],
+      "id": "07cd1e2b-d449-4e23-9dcc-a4356d9bae7a"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, layer, business_id, state, node_name, raw_result, workflow_id, execution_id, timestamp\n)\nVALUES (\n  'AOS-Intel-Email-Collector',\n  'AOS',\n  'mrminor',\n  'ok',\n  'Log Health Check OK',\n  jsonb_build_object(\n    'status', 'ok',\n    'workflow_id', '{{ $workflow.id }}',\n    'email_signals_collected', {{ $json.email_signals_collected }}\n  ),\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "name": "Log Health Check OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2640,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "id": "0072eea1-be7f-4c64-9ee7-ddb3fdda6227"
+    },
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        700
+      ],
+      "id": "92db7a4f-1a05-43e3-81f8-9fc049429d10"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component,\n  layer,\n  business_id,\n  state,\n  error_message,\n  node_name,\n  workflow_id,\n  execution_id,\n  timestamp\n)\nVALUES (\n  'AOS-Intel-Email-Collector',\n  'AOS',\n  'mrminor',\n  'error',\n  '{{ ($json.execution && $json.execution.error && $json.execution.error.message ? $json.execution.error.message : $json.message || \"Unknown error\").replace(/\\'\\'/g, \"''\").substring(0, 2000) }}',\n  '{{ $json.execution && $json.execution.lastNodeExecuted ? $json.execution.lastNodeExecuted : \"unknown\" }}',\n  '{{ $workflow.id }}',\n  '{{ $json.execution && $json.execution.id ? $json.execution.id : \"\" }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "name": "Log Health Check Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        240,
+        700
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "id": "22db9d9e-088f-40df-abfb-5d333eeb108a"
+    }
+  ],
+  "connections": {
+    "Daily midnight PT": {
+      "main": [
+        [
+          {
+            "node": "PG: Schedule Heartbeat OK",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Init Run State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Run State": {
+      "main": [
+        [
+          {
+            "node": "Compute Email Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Email Query": {
+      "main": [
+        [
+          {
+            "node": "Fetch Platform/Vendor/Action Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Platform/Vendor/Action Emails": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email Signals": {
+      "main": [
+        [
+          {
+            "node": "Filter Empty",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Empty": {
+      "main": [
+        [
+          {
+            "node": "pgEscape Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Email Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "pgEscape Email": {
+      "main": [
+        [
+          {
+            "node": "Upsert Email Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Email Signals": {
+      "main": [
+        [
+          {
+            "node": "Update Static Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Static Data": {
+      "main": [
+        [
+          {
+            "node": "Merge Email Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Email Paths": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Run Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Run Stats": {
+      "main": [
+        [
+          {
+            "node": "Log Health Check OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Health Check Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

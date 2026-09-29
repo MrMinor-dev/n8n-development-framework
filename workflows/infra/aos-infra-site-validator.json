@@ -1,0 +1,720 @@
+{
+  "name": "[AOS]: Infra-Site-Validator [L2]",
+  "nodes": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        500
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "name": "Init Run State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.checks = {};\nsd.checkCount = 0;\nsd.totalChecks = 4;\nsd.triggeredBy = $('Webhook Trigger').isExecuted ? 'webhook' : 'schedule';\nsd.runStartedAt = new Date().toISOString();\n// Sentinel: 'Jordan Waxman' confirmed in <title> and <nav-brand> on jordanwaxman.com (pre-build GET)\nsd.sentinel = 'Jordan Waxman';\nreturn [{ json: { run_id: Date.now().toString(), triggered_by: sd.triggeredBy } }];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000004",
+      "name": "HTTP: Site Root",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        180
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/",
+        "authentication": "none",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000005",
+      "name": "HTTP: Blog Index",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        340
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://jordanwaxman.com/blog/",
+        "authentication": "none",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "name": "HTTP: Pages Build Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        500
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/pages/builds/latest",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000007",
+      "name": "HTTP: Get HEAD SHA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        660
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.github.com/repos/MrMinor-dev/mrminor-dev.github.io/git/refs/heads/main",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000008",
+      "name": "Code: Record Site Root",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nconst item = items[0].json;\nconst sentinel = sd.sentinel || 'Jordan Waxman';\n// Port-0 HTML response: body at item.data\n// Port-1 network error: no item.data, has error/message field\nif (item.data !== undefined) {\n  const body = String(item.data || '');\n  const found = body.indexOf(sentinel) !== -1;\n  sd.checks.site_root = { passed: found, sentinel_found: found, reason: found ? 'ok' : 'sentinel_missing' };\n} else {\n  sd.checks.site_root = {\n    passed: false, reason: 'network_error',\n    error: item.message || (item.error && item.error.message) || 'no response'\n  };\n}\nsd.checkCount = (sd.checkCount || 0) + 1;\nif (sd.checkCount >= (sd.totalChecks || 4)) {\n  return [{ json: { checks_complete: true } }];\n}\nreturn [];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000009",
+      "name": "Code: Record Blog Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nconst item = items[0].json;\nconst sentinel = sd.sentinel || 'Jordan Waxman';\n// /blog/ is also HTML; same detection as site root\nif (item.data !== undefined) {\n  const body = String(item.data || '');\n  const found = body.indexOf(sentinel) !== -1;\n  sd.checks.blog_index = { passed: found, sentinel_found: found, reason: found ? 'ok' : 'sentinel_missing' };\n} else {\n  sd.checks.blog_index = {\n    passed: false, reason: 'network_error',\n    error: item.message || (item.error && item.error.message) || 'no response'\n  };\n}\nsd.checkCount = (sd.checkCount || 0) + 1;\nif (sd.checkCount >= (sd.totalChecks || 4)) {\n  return [{ json: { checks_complete: true } }];\n}\nreturn [];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000010",
+      "name": "Code: Record Pages Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        500
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nconst item = items[0].json;\n// GitHub Pages build API: JSON parsed directly in item\n// Success: { status: 'built', ... }\n// API error (404/403): { message: 'Not Found' }\n// Network error (port-1): no status or message\nif (item.status !== undefined) {\n  sd.checks.pages_status = {\n    passed: item.status === 'built',\n    build_status: item.status,\n    reason: item.status === 'built' ? 'ok' : ('pages_' + item.status)\n  };\n} else if (item.message !== undefined) {\n  sd.checks.pages_status = { passed: false, reason: 'api_error', error: item.message, build_status: null };\n} else {\n  sd.checks.pages_status = {\n    passed: false, reason: 'network_error',\n    error: (item.error && item.error.message) || 'no response', build_status: null\n  };\n}\nsd.checkCount = (sd.checkCount || 0) + 1;\nif (sd.checkCount >= (sd.totalChecks || 4)) {\n  return [{ json: { checks_complete: true } }];\n}\nreturn [];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000011",
+      "name": "Code: Record HEAD SHA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        660
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nconst item = items[0].json;\n// GitHub refs API: { ref, node_id, url, object: { sha, type, url } }\n// Success: item.object.sha exists\n// API error: item.message\n// Network error: neither\nif (item.object && item.object.sha) {\n  sd.checks.head_sha = { passed: true, sha: item.object.sha, reason: 'ok' };\n} else if (item.message !== undefined) {\n  sd.checks.head_sha = { passed: false, reason: 'api_error', error: item.message, sha: null };\n} else {\n  sd.checks.head_sha = { passed: false, reason: 'network_error', error: (item.error && item.error.message) || 'no response', sha: null };\n}\nsd.checkCount = (sd.checkCount || 0) + 1;\nif (sd.checkCount >= (sd.totalChecks || 4)) {\n  return [{ json: { checks_complete: true } }];\n}\nreturn [];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000012",
+      "name": "Code: Evaluate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst checks = sd.checks || {};\nconst siteRoot  = checks.site_root   || { passed: false, reason: 'not_run', sha: null };\nconst blogIndex = checks.blog_index  || { passed: false, reason: 'not_run' };\nconst pagesStat = checks.pages_status|| { passed: false, reason: 'not_run', build_status: null };\nconst headSha   = checks.head_sha    || { passed: false, reason: 'not_run', sha: null };\n\nconst allPassed = !!(siteRoot.passed && blogIndex.passed && pagesStat.passed && headSha.passed);\n\nlet state = 'ok';\nlet failureReason = '';\nif (!siteRoot.passed)  { state = 'down';     failureReason = 'site_root: '    + siteRoot.reason; }\nelse if (!blogIndex.passed) { state = 'degraded'; failureReason = 'blog_index: '   + blogIndex.reason; }\nelse if (!pagesStat.passed) { state = 'degraded'; failureReason = 'pages_build: '  + (pagesStat.build_status || pagesStat.reason); }\nelse if (!headSha.passed)   { state = 'degraded'; failureReason = 'head_sha: '     + headSha.reason; }\n\nreturn [{\n  json: {\n    passed: allPassed,\n    state: allPassed ? 'ok' : state,\n    failure_reason: failureReason,\n    head_sha: (headSha.sha || ''),\n    checks_summary: JSON.stringify(checks),\n    triggered_by: sd.triggeredBy || 'schedule'\n  }\n}];"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000013",
+      "name": "IF: Pass or Fail",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1100,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000014",
+      "name": "Postgres: Update State (Pass)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_site_state SET current_state='ok', last_known_good_commit='{{ $json.head_sha }}', last_check_at=NOW(), updated_at=NOW() WHERE id=1 RETURNING id",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000015",
+      "name": "Postgres: Update State (Fail)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        580
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_site_state SET current_state='{{ $json.state }}', last_check_at=NOW(), updated_at=NOW() WHERE id=1 RETURNING id",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000016",
+      "name": "HTTP: Trigger Restore",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1540,
+        580
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({ trigger: 'validator', failure_reason: $('Code: Evaluate').item.json.failure_reason || 'unknown', state: $('Code: Evaluate').item.json.state || 'unknown' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000017",
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1760,
+        420
+      ],
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000018",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\n// Cross-reference Code: Evaluate (always executes before this node)\nconst evalJson = $('Code: Evaluate').first().json;\nconst pgEscape = (s) => String(s == null ? '' : s).replace(/'/g, \"''\");\nconst rawResult = {\n  passed: evalJson.passed,\n  state: evalJson.state,\n  triggered_by: evalJson.triggered_by,\n  failure_reason: evalJson.failure_reason || null,\n  head_sha: evalJson.head_sha || null,\n  checks_summary: evalJson.checks_summary || null\n};\nreturn items.map(function() { return { json: { raw_result_safe: pgEscape(JSON.stringify(rawResult)) } }; });"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000019",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        360
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp)\nVALUES ('AOS-Infra-Site-Validator', '{{ID}}', '{{ $execution.id }}', 'Success: Log', 'AOS', 'mrminor', 'ok', '{{ $json.raw_result_safe }}'::jsonb, NOW())",
+        "options": {
+          "onError": "continueRegularOutput"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000020",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1980,
+        520
+      ],
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000021",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        800
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000022",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        800
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp)\nVALUES ('AOS-Infra-Site-Validator', '{{ID}}', '{{ $json.execution.id }}', '{{ $json.execution.lastNodeExecuted }}', 'AOS', 'mrminor', 'error', '{{ $json.execution.error.message.replace(/\\'/g, \"''''\") }}', jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/\\'/g, \"''''\") }}'), NOW())",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Init Run State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Init Run State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Run State": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Site Root",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: Blog Index",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: Pages Build Status",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: Get HEAD SHA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Site Root": {
+      "main": [
+        [
+          {
+            "node": "Code: Record Site Root",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Site Root",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Blog Index": {
+      "main": [
+        [
+          {
+            "node": "Code: Record Blog Index",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Blog Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Pages Build Status": {
+      "main": [
+        [
+          {
+            "node": "Code: Record Pages Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record Pages Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Get HEAD SHA": {
+      "main": [
+        [
+          {
+            "node": "Code: Record HEAD SHA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Record HEAD SHA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Site Root": {
+      "main": [
+        [
+          {
+            "node": "Code: Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Blog Index": {
+      "main": [
+        [
+          {
+            "node": "Code: Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record Pages Status": {
+      "main": [
+        [
+          {
+            "node": "Code: Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Record HEAD SHA": {
+      "main": [
+        [
+          {
+            "node": "Code: Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Evaluate": {
+      "main": [
+        [
+          {
+            "node": "IF: Pass or Fail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Pass or Fail": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Update State (Pass)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres: Update State (Fail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Update State (Pass)": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Update State (Fail)": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Trigger Restore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Trigger Restore": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  }
+}

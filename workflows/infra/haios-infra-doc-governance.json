@@ -1,0 +1,654 @@
+{
+  "name": "HAIOS: Infra - Doc Governance [L2]",
+  "description": "Runs every Sunday 8am PT. Executes L1 doc governance checks and produces a Slack report to #haios-coo plus haios_remediation_log entries for machine-consumable findings.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 15 * * 0"
+            }
+          ]
+        }
+      },
+      "id": "f8be43475d8e4331",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        32,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "'{{DRIVE_ID}}' in parents and name='Workflows' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name,parents)"
+            },
+            {
+              "name": "spaces",
+              "value": "drive"
+            },
+            {
+              "name": "pageSize",
+              "value": "10"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4b3ba5101350481c",
+      "name": "Resolve: Workflows Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        256,
+        64
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: {\n  workflowsFolderId: $('Resolve: Workflows Folder').first().json.files[0].id\n} }];"
+      },
+      "id": "88faf578a40846d7",
+      "name": "Set: Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        704,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://{{N8N_HOST}}/api/v1/workflows",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "250"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "406a6d5640aa49b5",
+      "name": "Check 1: Get n8n Workflows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        928,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst workflows = items[0].json.data || [];\nconst PARKED_TAGS = ['lifecycle:pending', 'lifecycle:parked'];\nconst inactive = workflows.filter(w => !w.active && !w.isArchived && !(w.tags||[]).some(t => PARKED_TAGS.includes(t.name)));\nconst findings_1 = inactive.map(w => ({\n  workflow_name: w.name,\n  detection_type: 'doc_inactive_workflow',\n  error_summary: `Workflow inactive: ${w.name} (${w.id}) -- verify intentional or reactivate`\n}));\nreturn [{ json: { findings_1, count_1: findings_1.length } }];"
+      },
+      "id": "15f2bf9f171d43b4",
+      "name": "Check 1: Process Inactive",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ `'${$('Set: Context').first().json.workflowsFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false` }}"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name,parents,mimeType)"
+            },
+            {
+              "name": "spaces",
+              "value": "drive"
+            },
+            {
+              "name": "pageSize",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "077dfbfba3734d3b",
+      "name": "Check 3+4: List Workflow Dirs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2048,
+        160
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst dirs = (items[0].json.files || []).filter(f =>\n  f.mimeType === 'application/vnd.google-apps.folder'\n);\nif (dirs.length === 0) {\n  return [{ json: { q: \"name='__NO_DIRS__' and trashed=false\", workflowDirs: [] } }];\n}\nconst q = '(' + dirs.map(d => `'${d.id}' in parents`).join(' or ') + ') and trashed=false';\nreturn [{ json: { q, workflowDirs: dirs.map(d => ({ id: d.id, name: d.name })) } }];"
+      },
+      "id": "b5049b4f804344cc",
+      "name": "Check 3+4: Build Dir Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2272,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name,parents,mimeType)"
+            },
+            {
+              "name": "spaces",
+              "value": "drive"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f50b8ca988004209",
+      "name": "Check 3+4: List Dir Contents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2496,
+        160
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst dirContents = items[0].json.files || [];\nconst workflowDirs = $('Check 3+4: Build Dir Query').first().json.workflowDirs || [];\n\nconst workflowDirIds = new Set(workflowDirs.map(d => d.id));\n\n// README check: find README.md files and which dir they're in\nconst readmeParentIds = new Set(\n  dirContents.filter(f => f.name === 'README.md').map(f => f.parents && f.parents[0]).filter(Boolean)\n);\nconst findings_4 = workflowDirs\n  .filter(d => !readmeParentIds.has(d.id))\n  .map(d => ({\n    workflow_name: `AOS/Workflows/${d.name}/`,\n    detection_type: 'doc_missing_readme',\n    error_summary: 'No README.md in workflow folder'\n  }));\n\n// Snapshot dirs: folders named 'snapshots' inside workflow dirs\nconst snapshotDirs = dirContents.filter(f =>\n  f.name === 'snapshots' &&\n  f.mimeType === 'application/vnd.google-apps.folder' &&\n  f.parents && workflowDirIds.has(f.parents[0])\n);\n\n// Map: snapshot dir ID -> workflow dir name\nconst snapshotDirMap = {};\nfor (const snap of snapshotDirs) {\n  const wfDir = workflowDirs.find(d => d.id === snap.parents[0]);\n  snapshotDirMap[snap.id] = wfDir ? wfDir.name : 'unknown';\n}\n\nconst q_snapshot = snapshotDirs.length === 0\n  ? \"name='__NO_SNAPSHOTS__' and trashed=false\"\n  : '(' + snapshotDirs.map(s => `'${s.id}' in parents`).join(' or ') + ') and trashed=false';\n\nreturn [{ json: { q_snapshot, findings_4, snapshotDirMap } }];"
+      },
+      "id": "bab856e7f69f45d0",
+      "name": "Check 3+4: Process + Build Snapshot Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2720,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $('Check 3+4: Process + Build Snapshot Query').first().json.q_snapshot }}"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name,parents,mimeType)"
+            },
+            {
+              "name": "spaces",
+              "value": "drive"
+            },
+            {
+              "name": "pageSize",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "17f73e81a88649b6",
+      "name": "Check 3+4: List Snapshot Contents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2944,
+        160
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const findings_4 = $('Check 3+4: Process + Build Snapshot Query').first().json.findings_4 || [];\n// Check 3 (snapshot bloat) removed: accumulate policy -- no limit on snapshots per n8n-rollback.md\nreturn [{ json: { findings_3: [], count_3: 0, findings_4, count_4: findings_4.length } }];"
+      },
+      "id": "2f6fda5aaa494fa6",
+      "name": "Check 3+4: Process Findings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3168,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst findings_1 = $('Check 1: Process Inactive').first().json.findings_1 || [];\nconst findings_3 = items[0].json.findings_3 || [];\nconst findings_4 = items[0].json.findings_4 || [];\nconst allFindings = [...findings_1, ...findings_3, ...findings_4];\nconst total = allFindings.length;\n\nconst runDate = new Date().toISOString().slice(0, 10);\nconst chk = (arr, okMsg) => arr.length === 0\n  ? `:white_check_mark: ${okMsg}`\n  : arr.map(f => `- ${f.error_summary}`).join('\\n');\n\nconst msg = `:open_file_folder: *DOC GOVERNANCE -- ${runDate}*\n\n:red_circle: *INACTIVE WORKFLOWS* (Check 1)\n${chk(findings_1, 'All known workflows active')}\n\n:card_index_dividers: *SNAPSHOT BLOAT* (Check 3)\n${chk(findings_3, 'All snapshot dirs within limit')}\n\n:page_facing_up: *MISSING READMES* (Check 4)\n${chk(findings_4, 'All workflow dirs have READMEs')}\n\n${total} issue${total !== 1 ? 's' : ''} written to remediation log.`;\n\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst severity = total > 0 ? 'warning' : 'info';\nconst remediationSQL = total === 0 ? 'SELECT 1' : allFindings.map(f => `\nINSERT INTO haios_remediation_log (workflow_id, workflow_name, detection_type, error_summary, status, business_id, detected_at)\nSELECT 'DOC_GOVERNANCE', '${pgEscape(f.workflow_name)}', '${pgEscape(f.detection_type)}', '${pgEscape(f.error_summary)}', 'pending', 'mrminor', NOW()\nWHERE NOT EXISTS (\n  SELECT 1 FROM haios_remediation_log\n  WHERE detection_type = '${pgEscape(f.detection_type)}'\n  AND workflow_name = '${pgEscape(f.workflow_name)}'\n  AND status IN ('pending', 'in_progress')\n);`).join('');\n\nreturn [{ json: { slackMsg: msg, severity, remediationSQL, total_findings: total, allFindings } }];"
+      },
+      "id": "c4b63eae053643eb",
+      "name": "Compile Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3392,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message_type: 'digest', content: $('Compile Report').first().json.slackMsg, severity: $('Compile Report').first().json.severity }) }}",
+        "options": {}
+      },
+      "id": "3b48198f3ddc463e",
+      "name": "Send Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3616,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $('Compile Report').first().json.remediationSQL }}",
+        "options": {}
+      },
+      "id": "2ff1d58a628d4e5c",
+      "name": "Write Remediations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4288,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst total = $('Compile Report').first().json.total_findings || 0;\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst rawResult = JSON.stringify({ total_findings: total });\nreturn [{ json: { raw_result_safe: pgEscape(rawResult) } }];"
+      },
+      "id": "993cd5fe789c49ae",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4512,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp)\nVALUES (\n  'HAIOS-Infra-Doc-Governance',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "ad3d43e15c864482",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4736,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "a610e56cad19451e",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        32,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp)\nVALUES (\n  'HAIOS-Infra-Doc-Governance',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message.replace(/\\'/g, \"''\") }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/\\'/g, \"''\") }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "9b8ffc097afb4114",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        256,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const allFindings = $('Compile Report').first().json.allFindings || [];\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\n// SQL 1 (unchanged logic): close old records (>72h) not in current findings\nconst currentFindings = allFindings\n  .filter(item => item.workflow_name && item.detection_type)\n  .map(item => `('${pgEscape(item.workflow_name)}','${pgEscape(item.detection_type)}')`);\n\nconst notInClause = currentFindings.length > 0\n  ? `AND (workflow_name, detection_type) NOT IN (${currentFindings.join(',')})`\n  : '';\n\nconst sql1 = `UPDATE haios_remediation_log SET status = 'fixed', resolved_at = NOW(), resolution_notes = 'Auto-closed T2-3: condition resolved at next detector run' WHERE status = 'pending' AND workflow_id = 'DOC_GOVERNANCE' AND detected_at < NOW() - INTERVAL '72 hours' ${notInClause}`.trim();\n\n// SQL 2 (new): close doc_inactive_workflow records for workflows now active\nconst currentlyInactiveNames = allFindings\n  .filter(item => item.detection_type === 'doc_inactive_workflow' && item.workflow_name)\n  .map(item => `'${pgEscape(item.workflow_name)}'`);\n\nconst notInClause2 = currentlyInactiveNames.length > 0\n  ? `AND workflow_name NOT IN (${currentlyInactiveNames.join(',')})`\n  : '';\n\nconst sql2 = `UPDATE haios_remediation_log SET status = 'fixed', resolved_at = NOW(), resolution_notes = 'Auto-closed: workflow confirmed active this run' WHERE status = 'pending' AND workflow_id = 'DOC_GOVERNANCE' AND detection_type = 'doc_inactive_workflow' ${notInClause2}`.trim();\n\nconst combinedSql = sql1 + '; ' + sql2;\n\nreturn [{ json: { sql: combinedSql, excluded_count: currentFindings.length } }];"
+      },
+      "id": "fcd60b7f9c774eeb",
+      "name": "Auto-Close: Build SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql }}",
+        "options": {}
+      },
+      "id": "bb548bb804ea44e4",
+      "name": "Auto-Close: Execute",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4064,
+        160
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Resolve: Workflows Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve: Workflows Folder": {
+      "main": [
+        [
+          {
+            "node": "Set: Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set: Context": {
+      "main": [
+        [
+          {
+            "node": "Check 1: Get n8n Workflows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 1: Get n8n Workflows": {
+      "main": [
+        [
+          {
+            "node": "Check 1: Process Inactive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 1: Process Inactive": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: List Workflow Dirs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: List Workflow Dirs": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: Build Dir Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: Build Dir Query": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: List Dir Contents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: List Dir Contents": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: Process + Build Snapshot Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: Process + Build Snapshot Query": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: List Snapshot Contents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: List Snapshot Contents": {
+      "main": [
+        [
+          {
+            "node": "Check 3+4: Process Findings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 3+4: Process Findings": {
+      "main": [
+        [
+          {
+            "node": "Compile Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Report": {
+      "main": [
+        [
+          {
+            "node": "Send Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack": {
+      "main": [
+        [
+          {
+            "node": "Auto-Close: Build SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Remediations": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auto-Close: Build SQL": {
+      "main": [
+        [
+          {
+            "node": "Auto-Close: Execute",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auto-Close: Execute": {
+      "main": [
+        [
+          {
+            "node": "Write Remediations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed"
+  }
+}

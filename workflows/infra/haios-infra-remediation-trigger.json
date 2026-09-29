@@ -1,0 +1,947 @@
+{
+  "name": "HAIOS: Infra - Remediation Trigger V3 [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "7fea10e8-dbb3-4b26-8d04-a6114f57303c",
+      "name": "Webhook: Error Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        208
+      ],
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "workflow_id",
+              "name": "workflow_id",
+              "value": "={{ $json.body.workflow_id }}",
+              "type": "string"
+            },
+            {
+              "id": "component",
+              "name": "component",
+              "value": "={{ $json.body.component }}",
+              "type": "string"
+            },
+            {
+              "id": "error_message",
+              "name": "error_message",
+              "value": "={{ $json.body.error_message }}",
+              "type": "string"
+            },
+            {
+              "id": "execution_id",
+              "name": "execution_id",
+              "value": "={{ $json.body.execution_id }}",
+              "type": "string"
+            },
+            {
+              "id": "node_name",
+              "name": "node_name",
+              "value": "={{ $json.body.node_name }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b8608004-9504-4c60-92c8-117a4d7403ab",
+      "name": "Set: Extract Webhook Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*)::integer as error_count FROM haios_health_checks WHERE workflow_id = '{{ $json.workflow_id }}' AND state = 'error' AND timestamp > NOW() - INTERVAL '24 hours'",
+        "options": {}
+      },
+      "id": "916d08e6-a835-47b8-8321-4b913f464e05",
+      "name": "PG: Count Errors 24h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        208
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "6083a2f1-fc3d-419e-b118-d39048a4106a",
+              "leftValue": "={{ Number($json.error_count) }}",
+              "rightValue": 3,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5987dfdd-5b29-4cea-aa6f-1a1d5b03b5d3",
+      "name": "IF: Threshold Met",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        672,
+        208
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "072ff276-2d32-490e-a448-b19a7de44062",
+      "name": "NoOp: Below Threshold",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        896,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(DISTINCT DATE(timestamp))::integer as error_days FROM haios_health_checks WHERE workflow_id = '{{ $(\"Set: Extract Webhook Fields\").item.json.workflow_id }}' AND state = 'error' AND timestamp > NOW() - INTERVAL '7 days'",
+        "options": {}
+      },
+      "id": "0c9acfe6-c836-4f5c-bc1e-f9ebdd5ac7fd",
+      "name": "PG: Check Recurring",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// L4 upgrade: replace Slack notification with Claude API call + auto-fix pipeline\nconst webhookData = $('Set: Extract Webhook Fields').item.json;\nconst errorCount = Number($('PG: Count Errors 24h').item.json.error_count || 0);\nconst errorDays = Number($json.error_days || 0);\nconst detectionType = errorDays >= 3 ? 'recurring' : 'repeated_error';\n\nreturn [{\n  json: {\n    workflow_id: webhookData.workflow_id || '',\n    component: webhookData.component || '',\n    error_message: webhookData.error_message || '',\n    detection_type: detectionType,\n    error_count: errorCount,\n    error_summary: `${errorCount} error(s) in 24h. Most recent: ${webhookData.error_message || 'N/A'}`,\n    trigger_source: 'event'\n  }\n}];\n"
+      },
+      "id": "2a6b0a6c-7b83-46a1-a153-ec18ce243baf",
+      "name": "Code: Normalize Event Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 6,
+              "triggerAtMinute": 15
+            }
+          ]
+        }
+      },
+      "id": "1cb867d4-79e1-4bc4-b3f5-f0e075050077",
+      "name": "Daily 6:15am PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT hc.workflow_id, hc.component\nFROM haios_health_checks hc\nLEFT JOIN haios_workflow_registry wr ON hc.workflow_id = wr.workflow_id\nWHERE (wr.workflow_id IS NULL OR wr.liveness_window_hours IS NOT NULL)\nAND hc.workflow_id IN (\n  SELECT DISTINCT workflow_id FROM haios_health_checks\n  WHERE state = 'ok' AND timestamp > NOW() - INTERVAL '7 days'\n)\nAND NOT EXISTS (\n  SELECT 1 FROM haios_health_checks hc2\n  WHERE hc2.workflow_id = hc.workflow_id\n    AND hc2.state = 'ok'\n    AND hc2.timestamp > NOW() - INTERVAL '1 hour' * COALESCE(wr.liveness_window_hours, 24)\n)\nAND hc.component NOT IN (\n  'AOS-Intel-n8n-Metrics-Collector',\n  'AOS-Finance-Expense-Entry'\n)",
+        "options": {}
+      },
+      "id": "f03e9ef8-b1e2-4c2d-abdd-1e648b22e4e5",
+      "name": "PG: Find Silent Failures",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        496
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "workflow_id",
+              "name": "workflow_id",
+              "value": "={{ $json.workflow_id }}",
+              "type": "string"
+            },
+            {
+              "id": "component",
+              "name": "component",
+              "value": "={{ $json.component }}",
+              "type": "string"
+            },
+            {
+              "id": "detection_type",
+              "name": "detection_type",
+              "value": "silent_failure",
+              "type": "string"
+            },
+            {
+              "id": "error_count",
+              "name": "error_count",
+              "value": "0",
+              "type": "string"
+            },
+            {
+              "id": "error_summary",
+              "name": "error_summary",
+              "value": "No ok state logged in 24 hours",
+              "type": "string"
+            },
+            {
+              "id": "trigger_source",
+              "name": "trigger_source",
+              "value": "schedule",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "92aa8a68-3563-46c4-a44b-26e0307dbd37",
+      "name": "Set: Normalize Schedule Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1120,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*)::integer as cnt FROM haios_remediation_log\nWHERE workflow_id = '{{ $json.workflow_id }}'\nAND (\n  status IN ('pending', 'in_progress')\n  OR (status = 'fixed' AND detected_at > NOW() - INTERVAL '7 days')\n)",
+        "options": {}
+      },
+      "id": "ef26222a-d042-4d17-93ef-37586f71d390",
+      "name": "PG: Dedup Check",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "be89371a-95cf-4dd8-af44-2412a4848025",
+              "leftValue": "={{ $json.cnt }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d8d013e6-7e6e-4ee4-9b0d-ca08a84b7de9",
+      "name": "IF: Already Pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        304
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5ad4b284-688e-437f-8037-832d8d7700d7",
+      "name": "NoOp: Skip Duplicate",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1792,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "workflow_id",
+              "name": "workflow_id",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.workflow_id, $('Set: Normalize Schedule Data').item.json.workflow_id) }}",
+              "type": "string"
+            },
+            {
+              "id": "component",
+              "name": "component",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.component, $('Set: Normalize Schedule Data').item.json.component) }}",
+              "type": "string"
+            },
+            {
+              "id": "detection_type",
+              "name": "detection_type",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.detection_type, $('Set: Normalize Schedule Data').item.json.detection_type) }}",
+              "type": "string"
+            },
+            {
+              "id": "error_count",
+              "name": "error_count",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.error_count, $('Set: Normalize Schedule Data').item.json.error_count ?? 0) }}",
+              "type": "string"
+            },
+            {
+              "id": "error_summary",
+              "name": "error_summary",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.error_summary, $('Set: Normalize Schedule Data').item.json.error_summary) }}",
+              "type": "string"
+            },
+            {
+              "id": "trigger_source",
+              "name": "trigger_source",
+              "value": "={{ $if($('Code: Normalize Event Data').isExecuted, $('Code: Normalize Event Data').item.json.trigger_source, $('Set: Normalize Schedule Data').item.json.trigger_source) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e8fa5251-ae93-4ad3-a704-41abb1109abe",
+      "name": "Set: Restore Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1792,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT execution_id, node_name, error_message, timestamp FROM haios_health_checks WHERE workflow_id = '{{ $json.workflow_id }}' AND state = 'error' ORDER BY timestamp DESC LIMIT 10",
+        "options": {}
+      },
+      "id": "5a7c7d13-f921-4886-8846-37c0a0d1a634",
+      "name": "PG: Get Recent Errors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        2016,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst errors = $input.all();\nconst ctx = $('Set: Restore Context').item.json;\n\nlet errorTable = '| Timestamp | Node | Error Message |\\n|---|---|---|\\n';\nerrorTable += errors.map(item =>\n  `| ${(item.json.timestamp || '').toString().substring(0,19)} | ${item.json.node_name || 'N/A'} | ${(item.json.error_message || 'N/A').substring(0,100)} |`\n).join('\\n');\n\nconst topError = errors.length > 0 ? (errors[0].json.error_message || 'N/A') : 'No recent errors found';\n\nreturn [{\n  json: {\n    ...ctx,\n    error_table: errorTable,\n    top_error: topError,\n    actual_error_count: errors.length\n  }\n}];\n"
+      },
+      "id": "bf940e3a-4219-4ed8-b4f9-7af203ce3980",
+      "name": "Code: Aggregate Errors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{N8N_HOST}}/api/v1/workflows/{{ $json.workflow_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "n8nApi",
+        "options": {}
+      },
+      "id": "40e74f62-722a-4495-bfc2-13b188ed009a",
+      "name": "HTTP: Get Workflow Name",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2464,
+        400
+      ],
+      "credentials": {
+        "n8nApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst ctx = $('Set: Restore Context').item.json;\nconst aggregated = $('Code: Aggregate Errors').item.json;\nconst wfResponse = $json;\n\nconst workflowName = (wfResponse && wfResponse.name) ? wfResponse.name : ctx.component;\nconst today = new Date().toISOString().split('T')[0];\nconst safeComponent = (ctx.component || 'unknown').replace(/[^a-zA-Z0-9-]/g, '-').toUpperCase();\nconst filename = `CC-PROMPT-REMEDIATE-${safeComponent}-${today}.md`;\n\nconst errorTable = aggregated.error_table || '| No error data available |';\nconst errorSummary = ctx.error_summary || '';\n\nconst promptContent = `# CC Task: Diagnose and Fix ${workflowName}\n\n**Auto-generated by Remediation Trigger on ${today}**\n**Detection type:** ${ctx.detection_type}\n\n## CC ACCESS CHECK\n- [ ] n8n API key: \\`cat \".secrets/n8n-api-key.txt\" | tr -d '\\\\n\\\\r'\\`\n- [ ] Safe SQL: \\`curl -s -X POST https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}} -H \"Content-Type: application/json\" -d '{\"query\": \"SELECT 1\"}'\\`\n\n## TASK\n${workflowName} (\\`${ctx.workflow_id}\\`) has triggered a remediation alert: ${ctx.detection_type}.\n${errorSummary}\nDiagnose the root cause, implement a fix (Tier A node-level only), and verify.\n\n## CONTEXT QUERIES\nBefore Plan Mode, run these semantic searches:\n1. \\`${ctx.component} runtime errors known issues\\` â€” prior problems with this workflow\n2. \\`n8n workflow error trigger health check pattern\\` â€” standard error handling\n3. \\`${ctx.component} README workflow purpose\\` â€” what this workflow does\n\n## CONTEXT\n- **Workflow ID:** \\`${ctx.workflow_id}\\`\n- **n8n instance:** https://{{N8N_HOST}}\n- **n8n API base:** \\`https://{{N8N_HOST}}/api/v1\\`\n- **n8n API reference:** \\`AOS/Domains/Infra/N8N-API-REFERENCE.md\\`\n- **Health check patterns:** \\`AOS/Domains/Infra/HEALTH-CHECK-PATTERNS.md\\`\n- **Safe SQL webhook:** \\`https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}\\`\n\n### Recent Error Data\n${errorTable}\n\n## REPRODUCE-FIRST (mandatory)\nBefore applying any fix, reproduce the original failure:\n0a. Identify the exact input that caused the most recent error (from Recent Error Data above)\n0b. If webhook-triggered: send equivalent input to trigger the same failure\n0c. If schedule-triggered: run the detection SQL via safe-sql and confirm the error condition\n0d. Document in build log: input used, execution ID, error observed, timestamp\n0e. Only proceed to diagnosis after reproduction is confirmed\n\n## DIAGNOSTIC METHOD\n\n### Phase 1: Gather Evidence\n1. GET error executions: \\`GET /api/v1/executions?workflowId=${ctx.workflow_id}&status=error&limit=5&includeData=true\\`\n2. **Verify node existence:** For each node name in Recent Error Data above, confirm it exists in this workflow: \\`GET /api/v1/workflows/${ctx.workflow_id}\\` -> check \\`nodes[*].name\\`. Skip any error row whose node name is not found -- it is noise from a cross-execution query. Document skipped rows.\n3. Identify: which node failed, error message, input data\n4. Check health check history: \\`SELECT * FROM haios_health_checks WHERE workflow_id = '${ctx.workflow_id}' ORDER BY timestamp DESC LIMIT 20\\`\n\n### Phase 2: Diagnose\n5. Pattern analysis: same node? Same error? Same input?\n6. Search for workflow README via semantic search\n7. State root cause hypothesis before proceeding\n\n### Phase 3: Fix (Tier A Only)\n8. Implement fix via n8n REST API (whitelist PUT -- see N8N-API-REFERENCE.md)\n9. CRITICAL: Preserve \\`settings.availableInMCP: true\\`\n10. Take rollback snapshot before any PUT (per \\`~/.claude/rules/n8n-rollback.md\\`)\n11. Maximum 3 fix attempts -- escalate if still failing\n\n### Phase 4: Verify (4-Layer Standard)\nPer \\`~/.claude/rules/workflow-verification.md\\`, all 4 layers required:\n12. **L1:** Query haios_health_checks for state='ok' with timestamp AFTER fix\n13. **L2:** Re-run with SAME input from REPRODUCE-FIRST -- confirm failure no longer occurs\n14. **L3:** Query output table for expected data from the test execution\n15. **L4:** Left blank -- COO performs independent verification\nIf any L1-L3 check fails: re-diagnose, do NOT repeat same fix\n\n## IMPORTANT NOTES\n- **Tier A fixes only.** Fix node-level bugs: wrong expressions, bad column names, broken regex, Error Trigger issues. Do NOT add/remove nodes, change connections, or restructure data flow.\n- **3-attempt iteration cap.** If the issue persists after 3 fix attempts, save all evidence and escalate.\n- **4-layer verification required.** Per \\`~/.claude/rules/workflow-verification.md\\`. CC must include L1-L3 evidence in feedback file.\n- **Standard n8n conventions apply.** See \\`~/.claude/rules/n8n-workflows.md\\`.\n\n## DEFINITION OF DONE\n- [ ] Root cause identified and documented\n- [ ] Fix implemented (Tier A) OR escalation documented (Tier B)\n- [ ] Verification passed (execution succeeds, health check logged)\n- [ ] Feedback file written per standard protocol (see global CLAUDE.md)\n`;\n\nreturn [{\n  json: {\n    workflow_id: ctx.workflow_id,\n    workflow_name: workflowName,\n    component: ctx.component,\n    detection_type: ctx.detection_type,\n    error_count: ctx.error_count,\n    error_summary: errorSummary,\n    error_table: errorTable,\n    top_error: aggregated.top_error || 'N/A',\n    filename: filename,\n    prompt_content: promptContent\n  }\n}];\n"
+      },
+      "id": "1793237b-1a50-4cc4-bf5d-f40f0114346d",
+      "name": "Code: Generate Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst content = $json.prompt_content;\nconst b64 = Buffer.from(content, 'utf-8').toString('base64');\n\nreturn [{\n  json: { ...$json },\n  binary: {\n    data: {\n      data: b64,\n      mimeType: 'text/markdown',\n      fileName: $json.filename,\n      fileExtension: 'md'\n    }\n  }\n}];\n"
+      },
+      "id": "50408583-f52a-404e-8a95-489bcfa0be74",
+      "name": "Code: Prepare Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2912,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.filename }}",
+        "driveId": {
+          "__rl": true,
+          "value": "My Drive",
+          "mode": "list",
+          "cachedResultName": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "{{DRIVE_ID}}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "709ee785-77de-40b5-85c6-54def30c87e1",
+      "name": "Drive: Upload Prompt File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3136,
+        400
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst ctx = $('Code: Generate Prompt').item.json;\nconst driveResult = $json;\nconst promptPath = (driveResult && driveResult.webViewLink)\n  ? driveResult.webViewLink\n  : `auto-prompts/${ctx.filename}`;\n\n// Escape strings for PostgreSQL single-quoted literals\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\nreturn [{\n  json: {\n    workflow_id: ctx.workflow_id,\n    workflow_name: ctx.workflow_name,\n    detection_type: ctx.detection_type,\n    error_summary: ctx.error_summary,\n    prompt_path: promptPath,\n    prompt_content: ctx.prompt_content,\n    filename: ctx.filename,\n    top_error: ctx.top_error,\n    error_count: ctx.error_count,\n    status: 'pending',\n    business_id: 'mrminor',\n    // SQL-safe versions for Postgres node inline interpolation\n    workflow_name_safe: pgEscape(ctx.workflow_name),\n    error_summary_safe: pgEscape(ctx.error_summary),\n    prompt_content_safe: pgEscape(ctx.prompt_content),\n    prompt_path_safe: pgEscape(promptPath),\n  }\n}];\n"
+      },
+      "id": "06c0da40-f2a8-4a96-80a1-e463a2d3f475",
+      "name": "Code: Prepare Log Entry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_remediation_log\n  (workflow_id, workflow_name, detection_type, error_summary, prompt_path, prompt_content, status, business_id)\nVALUES\n  ('{{ $json.workflow_id }}', '{{ $json.workflow_name_safe }}', '{{ $json.detection_type }}',\n   '{{ $json.error_summary_safe }}', '{{ $json.prompt_path_safe }}', '{{ $json.prompt_content_safe }}',\n   'pending', 'mrminor')",
+        "options": {}
+      },
+      "id": "7e12fe37-19e8-402e-8128-f2856726f0a2",
+      "name": "PG: Log to Remediation Table",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        3584,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Infra-Remediation-Trigger',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'PG: Health Check OK',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ JSON.stringify($json) }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "8384c1ab-1a06-4f64-9f52-ebf6bbcbd345",
+      "name": "PG: Health Check OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        4032,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "33e74b62-9bff-4d7a-9715-f7ae72ff2d89",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, error_message,\n  raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Infra-Remediation-Trigger',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message.replace(/'/g, \"''\") }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/'/g, \"''\") }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "21b0b982-ce1f-43bf-8721-9fc81052c104",
+      "name": "PG: Health Check Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        224,
+        720
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "text": "={{ \"ðŸ”§ *REMEDIATION TRIGGERED*\\n\\n*Workflow:* \" + $('Code: Prepare Log Entry').item.json.workflow_name + \"\\n*Detection:* \" + $('Code: Prepare Log Entry').item.json.detection_type + \"\\n*Error:* \" + $('Code: Prepare Log Entry').item.json.error_summary + \"\\n\\n*Prompt saved:* \" + $('Code: Prepare Log Entry').item.json.prompt_path + \"\\n\\n-> Review prompt and paste CC one-liner if approved.\" }}",
+        "otherOptions": {}
+      },
+      "id": "a9c332be-7ca6-41cb-9c8a-f8704a60586c",
+      "name": "Slack: Alert #haios-alerts",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        3808,
+        400
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Infra-Remediation-Trigger',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'PG: Schedule Heartbeat OK',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{\"heartbeat\": true}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "PG: Schedule Heartbeat OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        896,
+        640
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n)\nVALUES (\n  'HAIOS-Infra-Remediation-Trigger',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'PG: Webhook Heartbeat OK',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{\"heartbeat\": true}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+      "name": "PG: Webhook Heartbeat OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        224,
+        380
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "connections": {
+    "Webhook: Error Event": {
+      "main": [
+        [
+          {
+            "node": "Set: Extract Webhook Fields",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "PG: Webhook Heartbeat OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set: Extract Webhook Fields": {
+      "main": [
+        [
+          {
+            "node": "PG: Count Errors 24h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Count Errors 24h": {
+      "main": [
+        [
+          {
+            "node": "IF: Threshold Met",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Threshold Met": {
+      "main": [
+        [
+          {
+            "node": "PG: Check Recurring",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NoOp: Below Threshold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Check Recurring": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Event Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Event Data": {
+      "main": [
+        [
+          {
+            "node": "PG: Dedup Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Find Silent Failures": {
+      "main": [
+        [
+          {
+            "node": "Set: Normalize Schedule Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set: Normalize Schedule Data": {
+      "main": [
+        [
+          {
+            "node": "PG: Dedup Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Dedup Check": {
+      "main": [
+        [
+          {
+            "node": "IF: Already Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Already Pending": {
+      "main": [
+        [
+          {
+            "node": "NoOp: Skip Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set: Restore Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set: Restore Context": {
+      "main": [
+        [
+          {
+            "node": "PG: Get Recent Errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Get Recent Errors": {
+      "main": [
+        [
+          {
+            "node": "Code: Aggregate Errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Aggregate Errors": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Get Workflow Name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Get Workflow Name": {
+      "main": [
+        [
+          {
+            "node": "Code: Generate Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Generate Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Generate Prompt": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare Binary": {
+      "main": [
+        [
+          {
+            "node": "Drive: Upload Prompt File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive: Upload Prompt File": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare Log Entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare Log Entry": {
+      "main": [
+        [
+          {
+            "node": "PG: Log to Remediation Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Log to Remediation Table": {
+      "main": [
+        [
+          {
+            "node": "Slack: Alert #haios-alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "PG: Health Check Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 6:15am PT": {
+      "main": [
+        [
+          {
+            "node": "PG: Find Silent Failures",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "PG: Schedule Heartbeat OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Alert #haios-alerts": {
+      "main": [
+        [
+          {
+            "node": "PG: Health Check OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed"
+  }
+}

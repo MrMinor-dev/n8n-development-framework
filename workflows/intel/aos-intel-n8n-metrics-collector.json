@@ -1,0 +1,473 @@
+{
+  "name": "AOS: Intel - n8n Metrics Collector V2 [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Every 6 Hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual",
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "On-Demand Collect",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        384
+      ],
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Passthrough for trigger\nreturn [{ json: { triggered: new Date().toISOString() } }];"
+      },
+      "id": "init",
+      "name": "Initialize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "execution",
+        "limit": 250,
+        "filters": {},
+        "options": {},
+        "requestOptions": {}
+      },
+      "id": "get_executions",
+      "name": "Get All Executions",
+      "type": "n8n-nodes-base.n8n",
+      "typeVersion": 1,
+      "position": [
+        448,
+        96
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "n8nApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "filters": {},
+        "requestOptions": {}
+      },
+      "id": "get_workflows",
+      "name": "Get All Workflows",
+      "type": "n8n-nodes-base.n8n",
+      "typeVersion": 1,
+      "position": [
+        448,
+        288
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "n8nApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "merge",
+      "name": "Merge Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        672,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get all inputs\nconst items = $input.all();\n\n// Build workflow name to agent_id mapping\nconst workflowMap = {};\nconst workflows = items.filter(i => i.json.name && i.json.id && !i.json.status);\nconst executions = items.filter(i => i.json.status && i.json.workflowId);\n\n// FNV-1a hash of workflow ID → stable positive integer\n// Workflow IDs in n8n never change, so this hash is permanent.\n// Replaced /^Agent\\s+(\\d+)/ regex — all production workflows now use AOS:/HAIOS:/Utility: prefix convention.\nfunction fnv1aHash(str) {\n  let h = 2166136261; // FNV offset basis\n  for (let i = 0; i < str.length; i++) {\n    h ^= str.charCodeAt(i);\n    h = (Math.imul(h, 16777619)) >>> 0; // FNV prime\n  }\n  return h & 0x7FFFFFFF; // positive int32\n}\n\n// Track ALL workflows (no name filter — new convention has no numeric suffix)\nfor (const wf of workflows) {\n  const wfId = wf.json.id;\n  const name = wf.json.name;\n  workflowMap[wfId] = {\n    agent_id: fnv1aHash(wfId),\n    workflow_name: name\n  };\n}\n\n// Calculate time window (last 6 hours)\nconst now = new Date();\nconst sixHoursAgo = new Date(now.getTime() - 6*60*60*1000);\n\n// Filter executions to last 6 hours and aggregate\nconst agentMetrics = {};\nlet totalInWindow = 0;\n\nfor (const exec of executions) {\n  const startedAt = new Date(exec.json.startedAt);\n  \n  // Skip if outside time window\n  if (startedAt < sixHoursAgo) continue;\n  \n  const workflowId = exec.json.workflowId;\n  const mapping = workflowMap[workflowId];\n  if (!mapping) continue;\n  \n  totalInWindow++;\n  const agentId = mapping.agent_id;\n  \n  // Initialize if needed\n  if (!agentMetrics[agentId]) {\n    agentMetrics[agentId] = {\n      agent_id: agentId,\n      executions: 0,\n      successes: 0,\n      failures: 0,\n      total_duration_ms: 0,\n      duration_count: 0\n    };\n  }\n  \n  agentMetrics[agentId].executions++;\n  \n  if (exec.json.status === \"success\") {\n    agentMetrics[agentId].successes++;\n  } else if (exec.json.status === \"error\") {\n    agentMetrics[agentId].failures++;\n  }\n  \n  // Calculate duration\n  if (exec.json.stoppedAt) {\n    const stoppedAt = new Date(exec.json.stoppedAt);\n    const duration = stoppedAt.getTime() - startedAt.getTime();\n    agentMetrics[agentId].total_duration_ms += duration;\n    agentMetrics[agentId].duration_count++;\n  }\n}\n\n// Calculate averages and format output\nconst today = now.toISOString().split(\"T\")[0];\nconst results = Object.values(agentMetrics).map(m => ({\n  metric_date: today,\n  agent_id: m.agent_id,\n  executions: m.executions,\n  successes: m.successes,\n  failures: m.failures,\n  error_rate: m.executions > 0 ? (m.failures / m.executions * 100).toFixed(2) : 0,\n  avg_duration_ms: m.duration_count > 0 ? Math.round(m.total_duration_ms / m.duration_count) : 0\n}));\n\nreturn [{\n  json: {\n    collection_window: {\n      start: sixHoursAgo.toISOString(),\n      end: now.toISOString()\n    },\n    total_executions_fetched: executions.length,\n    total_in_window: totalInWindow,\n    agents_with_activity: results.length,\n    workflows_mapped: Object.keys(workflowMap).length,\n    metrics: results\n  }\n}];"
+      },
+      "id": "aggregate",
+      "name": "Aggregate Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst metrics = data.metrics;\n\nif (!metrics || metrics.length === 0) {\n  return [{\n    json: {\n      query: null,\n      message: 'No agent activity in time window',\n      ...data\n    }\n  }];\n}\n\n// Build upsert query\nconst values = metrics.map(m => \n  `('${m.metric_date}', ${m.agent_id}, ${m.executions}, ${m.successes}, ${m.failures}, ${m.avg_duration_ms}, 0, 0)`\n).join(',\\n  ');\n\nconst query = `\nINSERT INTO metrics_daily (metric_date, agent_id, executions, successes, failures, avg_duration_ms, api_cost, items_processed)\nVALUES\n  ${values}\nON CONFLICT (metric_date, agent_id)\nDO UPDATE SET\n  executions = metrics_daily.executions + EXCLUDED.executions,\n  successes = metrics_daily.successes + EXCLUDED.successes,\n  failures = metrics_daily.failures + EXCLUDED.failures,\n  avg_duration_ms = (\n    (metrics_daily.avg_duration_ms * metrics_daily.executions + EXCLUDED.avg_duration_ms * EXCLUDED.executions) /\n    NULLIF(metrics_daily.executions + EXCLUDED.executions, 0)\n  )\n`;\n\nreturn [{\n  json: {\n    query: query,\n    metrics_count: metrics.length,\n    ...data\n  }\n}];"
+      },
+      "id": "build_upsert",
+      "name": "Build Upsert Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.query }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "has_data",
+      "name": "Has Data",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "upsert_metrics",
+      "name": "Upsert Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1568,
+        96
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "msg",
+              "name": "message",
+              "value": "No agent activity in time window",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "no_data",
+      "name": "No Activity",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1568,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, duration_ms, timestamp)\nVALUES (\n  'AOS-Intel-n8n-Metrics-Collector',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'L2',\n  'aos',\n  'ok',\n  {{ $json.raw_result_escaped }}::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "id": "health_check",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2092,
+        192
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, duration_ms, timestamp)\nVALUES (\n  'AOS-Intel-n8n-Metrics-Collector',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution.id }}',\n  'Error: Log',\n  'L2',\n  'aos',\n  'error',\n  '{{ ($json.execution?.error?.message || \"Unknown error\").replace(/\\'/g, \"\\'\\'\" ) }}',\n  '{{ JSON.stringify({ error: ($json.execution?.error?.message || \"Unknown error\"), node: $json.execution?.lastNodeExecuted, timestamp: $now.toISO() }).replace(/\\'/g, \"\\'\\'\" ) }}'::jsonb,\n  0,\n  '{{ $now.toISO() }}'\n)",
+        "options": {}
+      },
+      "id": "e1e63bf9-5838-47d5-a7bf-7b653cdb5146",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        560,
+        608
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        336,
+        608
+      ],
+      "id": "71c2f55b-ca37-4c7f-9a34-056947d41daf",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare health check data with pgEscape for Success: Log\nfunction pgEscape(val) {\n  if (val === null || val === undefined) return 'NULL';\n  if (typeof val === 'number') return String(val);\n  const s = typeof val === 'string' ? val : JSON.stringify(val);\n  return \"'\" + s.replace(/'/g, \"''\") + \"'\";\n}\n\n// Get metrics summary from Build Upsert Query node\nlet agentsWithActivity = 0;\nlet totalExecutions = 0;\nlet path = 'unknown';\n\ntry {\n  const buildData = $('Build Upsert Query').item.json;\n  agentsWithActivity = buildData.agents_with_activity || 0;\n  totalExecutions = buildData.total_in_window || 0;\n  path = buildData.query ? 'metrics_upserted' : 'no_activity';\n} catch(e) {\n  path = 'no_activity';\n}\n\nconst rawResult = {\n  path: path,\n  agents_with_activity: agentsWithActivity,\n  total_executions: totalExecutions\n};\n\nreturn {\n  json: {\n    raw_result_escaped: pgEscape(JSON.stringify(rawResult))\n  }\n};"
+      },
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1892,
+        192
+      ],
+      "id": "prepare_hc"
+    }
+  ],
+  "connections": {
+    "Every 6 Hours": {
+      "main": [
+        [
+          {
+            "node": "Initialize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Initialize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On-Demand Collect": {
+      "main": [
+        [
+          {
+            "node": "Initialize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize": {
+      "main": [
+        [
+          {
+            "node": "Get All Executions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get All Workflows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Executions": {
+      "main": [
+        [
+          {
+            "node": "Merge Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Workflows": {
+      "main": [
+        [
+          {
+            "node": "Merge Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Data": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Metrics": {
+      "main": [
+        [
+          {
+            "node": "Build Upsert Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Upsert Query": {
+      "main": [
+        [
+          {
+            "node": "Has Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Data": {
+      "main": [
+        [
+          {
+            "node": "Upsert Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Activity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Metrics": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Activity": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed"
+  }
+}

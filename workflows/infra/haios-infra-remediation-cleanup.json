@@ -1,0 +1,360 @@
+{
+  "name": "HAIOS-Infra-Remediation-Cleanup [L2]",
+  "nodes": [
+    {
+      "id": "7b187cd9-5d13-4cd0-b18d-65cd420f6458",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "13de718a-7766-4728-955d-8ce5b0d7277b",
+      "name": "Query: Get Stale Prompts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        320,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, workflow_id, prompt_path FROM haios_remediation_log WHERE status IN ('dismissed','fixed') AND prompt_path IS NOT NULL",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "f4f64b5a-66f9-4b91-ae79-e020891fa2af",
+      "name": "Any to Clean?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        540,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "9af52cf4-573e-4315-98c3-98b59870b47c",
+      "name": "NoOp: Nothing to Clean",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        760,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "35344bd0-e948-4650-9bfe-49653f517206",
+      "name": "Split in Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        760,
+        300
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "6090e741-218a-409b-a75a-9be66d1ea813",
+      "name": "Extract File ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const url = item.json.prompt_path || '';\n  const parts = url.split('/d/');\n  const fileId = parts.length > 1 ? parts[1].split('/')[0].split('?')[0] : '';\n  return {\n    json: {\n      id: item.json.id,\n      workflow_id: item.json.workflow_id,\n      prompt_path: url,\n      file_id: fileId\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "b38cd83a-d2f0-4845-801a-c4d16929a7bf",
+      "name": "Drive: Trash File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "deleteFile",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.file_id }}"
+        },
+        "options": {
+          "deletePermanently": false
+        }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "bce3c14b-aea1-46b3-8eac-2d7b69244656",
+      "name": "DB: NULL prompt_path",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1420,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_remediation_log SET prompt_path = NULL WHERE id = $1",
+        "options": {
+          "queryReplacement": "={{ $('Extract File ID').item.json.id }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "893968ef-4eca-445c-ba54-0c9ef6022a9d",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst count = $('Query: Get Stale Prompts').all().length;\nreturn [{ json: { raw_result_safe: pgEscape(JSON.stringify({ trashed_count: count })) } }];"
+      }
+    },
+    {
+      "id": "6a57189c-008a-433a-8426-4534b6956d77",
+      "name": "HC: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1200,
+        120
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp) VALUES ('HAIOS-Infra-Remediation-Cleanup', '{{WORKFLOW_ID}}', '{{ $execution.id }}', 'HC: Log', 'HAIOS', 'mrminor', 'ok', '{{ $json.raw_result_safe }}'::jsonb, NOW())",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "74c83e4f-42cc-4e96-b039-3fc92f62b17b",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        540
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "d278d2c5-9938-458d-b937-0974b51cc79a",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        320,
+        540
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp) VALUES ('HAIOS-Infra-Remediation-Cleanup', '{{WORKFLOW_ID}}', '{{ $json.execution.id }}', '{{ $json.execution.lastNodeExecuted }}', 'HAIOS', 'mrminor', 'error', '{{ $json.execution.error.message }}', jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'), NOW())",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query: Get Stale Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query: Get Stale Prompts": {
+      "main": [
+        [
+          {
+            "node": "Any to Clean?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to Clean?": {
+      "main": [
+        [
+          {
+            "node": "Split in Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NoOp: Nothing to Clean",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split in Batches": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract File ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract File ID": {
+      "main": [
+        [
+          {
+            "node": "Drive: Trash File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive: Trash File": {
+      "main": [
+        [
+          {
+            "node": "DB: NULL prompt_path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DB: NULL prompt_path": {
+      "main": [
+        [
+          {
+            "node": "Split in Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "HC: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

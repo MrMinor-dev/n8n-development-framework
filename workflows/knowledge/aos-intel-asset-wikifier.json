@@ -1,0 +1,1213 @@
+{
+  "name": "AOS-Intel-Asset-Wikifier V2 [L2]",
+  "nodes": [
+    {
+      "id": "9bc06a6d-702f-4098-af41-0c155d3fa6ab",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        100,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "{{WEBHOOK_ID}}"
+    },
+    {
+      "id": "9ac4991b-3d76-472b-97b5-c8feef1c7f1e",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        360,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const body = item.json.body || item.json;\n  const required = ['business_id', 'client', 'asset_content', 'knowledge_folder_id'];\n  for (const field of required) {\n    if (!body[field]) throw new Error('Missing required field: ' + field);\n  }\n  const crypto = require('crypto');\n  const asset_hash = crypto.createHash('sha256').update(body.asset_content).digest('hex');\n  const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n  return {\n    json: {\n      business_id: body.business_id,\n      client: body.client,\n      asset_type: body.asset_type || 'doc',\n      asset_content: body.asset_content,\n      knowledge_folder_id: body.knowledge_folder_id,\n      page_registry_path: body.page_registry_path,\n      force: body.force === true,\n      asset_hash: asset_hash,\n      business_id_safe: pgEscape(body.business_id),\n      client_safe: pgEscape(body.client),\n      asset_type_safe: pgEscape(body.asset_type || 'doc')\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "ec6a65ad-1061-4a3b-8c3c-df87694fb798",
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        620,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*) as count FROM aos_wiki_ingest_log WHERE asset_path = '{{ $json.asset_hash }}' AND status = 'wikified'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "3d4cccc7-2d0e-403a-9640-ed4945f8717a",
+      "name": "If Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "leftValue": "={{ $('Normalize Input').item.json.force }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "da410776-97e7-4d73-be35-71ff93c17b13",
+      "name": "Skip Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1140,
+        80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"skipped\": true, \"reason\": \"duplicate\"}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "6a2a3e61-8a67-47f6-bae4-835b50b69f02",
+      "name": "Log Intake",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1140,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_wiki_ingest_log (business_id, asset_path, asset_type, status, model_used, created_at)\nVALUES (\n  '{{ $(\"Normalize Input\").item.json.business_id_safe }}',\n  '{{ $(\"Normalize Input\").item.json.asset_hash }}',\n  '{{ $(\"Normalize Input\").item.json.asset_type_safe }}',\n  'received',\n  'sonnet',\n  NOW()\n) RETURNING id",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "c98aa288-270c-49ac-a88e-dc6155db55d6",
+      "name": "Capture Ingest ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(() => {\n  const ingest_id = $('Log Intake').first().json.id;\n  const n = $('Normalize Input').first().json;\n  return {\n    json: {\n      ingest_id,\n      business_id: n.business_id,\n      client: n.client,\n      asset_type: n.asset_type,\n      asset_content: n.asset_content,\n      knowledge_folder_id: n.knowledge_folder_id,\n      page_registry_path: n.page_registry_path,\n      force: n.force,\n      asset_hash: n.asset_hash,\n      business_id_safe: n.business_id_safe,\n      client_safe: n.client_safe,\n      asset_type_safe: n.asset_type_safe\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "0f644400-2794-44eb-8a9c-52b4697067d4",
+      "name": "Find Registry File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1660,
+        520
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files?q=name='PAGE-REGISTRY.md' and '${$json.knowledge_folder_id}' in parents and trashed=false&fields=files(id,name)` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "9fe6566e-3bf0-49b9-ba02-c99392f7486e",
+      "name": "Load Registry Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1920,
+        520
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.files[0].id}?alt=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "713c63f0-3884-4b47-955c-13ab26383e04",
+      "name": "Parse Registry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2180,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const content = typeof item.json === 'string' ? item.json : JSON.stringify(item.json);\n  const lines = content.split('\\n');\n  const pageNames = [];\n  for (const line of lines) {\n    const trimmed = line.trim();\n    if (trimmed.startsWith('-') || trimmed.startsWith('*')) {\n      const name = trimmed.replace(/^[-*]\\s*/, '').replace(/[\\[\\]]/g, '').trim();\n      if (name && !name.includes('|') && name.length > 2) pageNames.push(name);\n    } else if (trimmed && !trimmed.startsWith('#') && !trimmed.startsWith('---') && trimmed.length > 2 && trimmed.length < 60) {\n      if (/^[A-Z][A-Z0-9-]+$/.test(trimmed)) pageNames.push(trimmed);\n    }\n  }\n  const ctx = $('Capture Ingest ID').first().json;\n  return {\n    json: {\n      page_registry: pageNames.length > 0 ? pageNames : ['BUSINESS-CONTEXT', 'DECISION-LOG', 'STRATEGY-CURRENT'],\n      registry_raw: content.substring(0, 2000),\n      ingest_id: ctx.ingest_id,\n      business_id: ctx.business_id,\n      client: ctx.client,\n      asset_type: ctx.asset_type,\n      asset_content: ctx.asset_content,\n      knowledge_folder_id: ctx.knowledge_folder_id,\n      asset_hash: ctx.asset_hash,\n      business_id_safe: ctx.business_id_safe,\n      client_safe: ctx.client_safe,\n      asset_type_safe: ctx.asset_type_safe\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "34c0add2-a653-4784-8073-287fadff67e6",
+      "name": "Assemble Extract Req",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const ctx = item.json;\n  const userMsg = `Analyze this ${ctx.asset_type} and extract all information that should be captured in a knowledge wiki.\n\nClient: ${ctx.client}\nAsset Type: ${ctx.asset_type}\n\nAsset Content:\n${ctx.asset_content}\n\nExtract a numbered list of facts, decisions, signals, and insights. For each extraction provide:\n- id: sequential integer starting at 1\n- type: one of: decision, fact, person, tech, action_item, pricing, strategy, pattern\n- content: the extracted information (concise but complete)\n- source: brief note about where in the asset this came from\n- confidence: high/medium/low\n\nRespond with JSON array only. No preamble. No markdown fences.\nFormat: [{\"id\": 1, \"type\": \"decision\", \"content\": \"...\", \"source\": \"...\", \"confidence\": \"high\"}]`;\n\n  const payload = {\n    model: \"claude-haiku-4-5-20251001\",\n    max_tokens: 4000,\n    messages: [{ role: \"user\", content: userMsg }]\n  };\n  return { json: { ...ctx, payload: JSON.stringify(payload) } };\n});\n"
+      }
+    },
+    {
+      "id": "ad4c2d59-2575-42ef-893a-5345122f29c5",
+      "name": "Claude API - Extract",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2700,
+        520
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{$json.payload}}",
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "0711ad3c-65f8-4393-a834-ce672cffb36d",
+      "name": "Parse Extractions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const raw = item.json.content[0].text;\n  const clean = raw\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n  try {\n    const parsed = JSON.parse(clean);\n    const arr = Array.isArray(parsed) ? parsed : [];\n    return { json: { extractions: arr, usage: item.json.usage || {} } };\n  } catch(e) {\n    throw new Error('Parse Extractions failed: ' + e.message + '\\nRaw: ' + raw.substring(0, 300));\n  }\n});\n"
+      }
+    },
+    {
+      "id": "689f327d-df90-47db-8305-04ccfabf09bf",
+      "name": "Assemble Route Req",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3220,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const extractions = item.json.extractions || [];\n  const registry = $('Parse Registry').first().json;\n  const ctx = $('Capture Ingest ID').first().json;\n\n  const userMsg = `Map each extraction to the appropriate wiki page(s) from the page registry.\n\nExtractions:\n${JSON.stringify(extractions, null, 2)}\n\nValid page names (from registry):\n${JSON.stringify(registry.page_registry, null, 2)}\n\nInstructions:\n- Map each extraction ID to one or more page names from the registry\n- A single extraction can go to multiple pages\n- Only use page names from the registry above\n- If an extraction does not fit any page, map it to the most relevant one\n\nRespond with JSON object only. No preamble. No markdown fences.\nFormat: {\"PAGE-NAME\": [1, 3, 5], \"ANOTHER-PAGE\": [2, 4]}`;\n\n  const payload = {\n    model: \"claude-haiku-4-5-20251001\",\n    max_tokens: 500,\n    messages: [{ role: \"user\", content: userMsg }]\n  };\n  return {\n    json: {\n      extractions: extractions,\n      page_registry: registry.page_registry,\n      ingest_id: ctx.ingest_id,\n      business_id: ctx.business_id,\n      client: ctx.client,\n      asset_type: ctx.asset_type,\n      knowledge_folder_id: ctx.knowledge_folder_id,\n      asset_hash: ctx.asset_hash,\n      business_id_safe: ctx.business_id_safe,\n      asset_type_safe: ctx.asset_type_safe,\n      payload: JSON.stringify(payload)\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "e65d112e-1585-4cf3-a39e-17ae20798a8b",
+      "name": "Claude API - Route",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3480,
+        520
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{$json.payload}}",
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "29d40441-8509-4223-a27b-a1b7977d2f63",
+      "name": "Parse Routing Table",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const raw = item.json.content[0].text;\n  const clean = raw\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n  try {\n    const parsed = JSON.parse(clean);\n    return { json: parsed };\n  } catch(e) {\n    throw new Error('Parse Routing Table failed: ' + e.message + '\\nRaw: ' + raw.substring(0, 300));\n  }\n});\n"
+      }
+    },
+    {
+      "id": "61d032fe-cd84-4dc4-be44-a1e006677ccd",
+      "name": "Prepare Page Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst routingTable = $input.first().json;\nconst routeCtx = $('Assemble Route Req').first().json;\nconst allExtractions = routeCtx.extractions || [];\nconst ctx = $('Capture Ingest ID').first().json;\n\nconst pages = Object.keys(routingTable);\nif (pages.length === 0) {\n  return [{\n    json: {\n      page_name: 'BUSINESS-CONTEXT',\n      extraction_ids: [],\n      extractions: allExtractions.slice(0, 5),\n      ingest_id: ctx.ingest_id,\n      business_id: ctx.business_id,\n      client: ctx.client,\n      asset_type: ctx.asset_type,\n      knowledge_folder_id: ctx.knowledge_folder_id,\n      asset_hash: ctx.asset_hash\n    }\n  }];\n}\nreturn pages.map(page_name => {\n  const extraction_ids = routingTable[page_name] || [];\n  const extractions = allExtractions.filter(e => extraction_ids.includes(e.id));\n  return {\n    json: {\n      page_name,\n      extraction_ids,\n      extractions,\n      ingest_id: ctx.ingest_id,\n      business_id: ctx.business_id,\n      client: ctx.client,\n      asset_type: ctx.asset_type,\n      knowledge_folder_id: ctx.knowledge_folder_id,\n      asset_hash: ctx.asset_hash\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "d1f1c5c9-d3f9-4d3b-94a4-36eee209e869",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        4260,
+        520
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "d3e66da9-7796-443c-872e-1126f2aee475",
+      "name": "Assemble Generate Req",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4520,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst SYSTEM_PROMPT = \"You are the MRMINOR Asset Wikifier - a knowledge compiler for a fractional CTO agency.\\n\\nYour job: read extracted information and produce structured wiki page content. You compile knowledge - you never invent, speculate, or editorialize.\\n\\n## Rules\\n1. Only use information explicitly provided in the extractions. Never infer or fill gaps.\\n2. Use direct language from the source. Paraphrase for clarity, preserve meaning exactly.\\n3. Follow the structural template for each page type exactly. Don't improvise section headers.\\n4. Use Obsidian-compatible markdown with [[wikilinks]] for cross-references.\\n5. Be concise. Wiki pages are reference docs, not narratives.\\n6. Start directly with the frontmatter --- block. No preamble.\\n7. If the extractions contain no content applicable to this page, return a minimal page with frontmatter and a placeholder comment.\";\nconst TEMPLATES = \"# Wiki Page Templates\\n\\n## BUSINESS-CONTEXT\\n```markdown\\n---\\ntitle: {CLIENT} Business Context\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - Business Context\\n\\n## Company Overview\\n[What they do, market position, size, stage]\\n\\n## Team & Org\\n[Key people, reporting structure, who we work with]\\n\\n## Tech Stack\\n[Current tools, platforms, infrastructure]\\n\\n## Business Model\\n[Revenue sources, customer segments, growth stage]\\n\\n## Pain Points\\n[Why they engaged us, what is broken/missing]\\n\\n## Source Assets\\n- [list of sources]\\n```\\n\\n## AI-ROADMAP\\n```markdown\\n---\\ntitle: {CLIENT} AI Roadmap\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - AI Roadmap\\n\\n## North Star\\n[What success looks like for this engagement]\\n\\n## Current Phase\\n[Where we are now, what is active]\\n\\n## Roadmap\\n| Phase | Focus | Status | Timeline |\\n|-------|-------|--------|----------|\\n| 0 | Discovery | active | |\\n\\n## Backlog\\n[Ideas surfaced but not yet sequenced]\\n\\n## Source Assets\\n```\\n\\n## DECISION-LOG\\n```markdown\\n---\\ntitle: {CLIENT} Decision Log\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - Decision Log\\n\\n<!-- APPEND-ONLY: Never delete entries. Newest first. -->\\n\\n## {Date} - {Decision Title}\\n**Context:** [Why this came up]\\n**Decision:** [What was decided]\\n**Rationale:** [Why this over alternatives]\\n**Alternatives considered:** [What we did not pick]\\n**Owner:** [Who drives execution]\\n**Source:** [[source-asset.md]]\\n```\\n\\n## RELATIONSHIP-MAP\\n```markdown\\n---\\ntitle: {CLIENT} Relationship Map\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - Relationship Map\\n\\n## Primary Contact\\n- **Name:** [name]\\n- **Role:** [title]\\n- **Communication pref:** [email/slack/text]\\n- **Decision authority:** [what they can approve]\\n\\n## Key Stakeholders\\n| Name | Role | Influence | Notes |\\n|------|------|-----------|-------|\\n\\n## Source Assets\\n```\\n\\n## STRATEGY-CURRENT\\n```markdown\\n---\\ntitle: {CLIENT} Current Strategy\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - Current Strategy\\n\\n## Engagement Summary\\n[One paragraph: who, what, why, current phase]\\n\\n## Active Workstreams\\n| Workstream | Status | Next Step | Owner |\\n|------------|--------|-----------|-------|\\n\\n## This Week's Focus\\n[What is happening right now]\\n\\n## Open Questions\\n[Unresolved items needing input]\\n\\n## Guardrails\\n[Scope boundaries, budget constraints, timeline commitments]\\n\\n## Source Assets\\n```\\n\\n## INDUSTRY-INTEL\\n```markdown\\n---\\ntitle: {CLIENT} Industry Intel\\nclient: {CLIENT}\\nupdated: {date}\\nsession: auto\\n---\\n\\n# {Client Name} - Industry Intelligence\\n\\n## Competitive Landscape\\n[Key competitors, recent moves]\\n\\n## Industry Trends\\n| Date | Signal | Source | Relevance |\\n|------|--------|--------|-----------|\\n\\n## Opportunities\\n[Gaps, timing advantages, emerging tech]\\n\\n## Threats\\n[Risks, regulatory, competitive pressure]\\n\\n## Source Assets\\n```\";\nconst items = $input.all();\nreturn items.map(item => {\n  const ctx = item.json;\n  const today = new Date().toISOString().split('T')[0];\n  const userMsg = `You are generating wiki content for the page \"${ctx.page_name}\".\n\nClient: ${ctx.client}\nDate: ${today}\nAsset Type: ${ctx.asset_type}\n\nExtractions assigned to this page (${ctx.extractions.length} items):\n${JSON.stringify(ctx.extractions, null, 2)}\n\nPage templates for reference:\n${TEMPLATES}\n\nGenerate the complete wiki page content for \"${ctx.page_name}\" in Obsidian-compatible markdown.\n- Start directly with the frontmatter --- block\n- Use [[wikilinks]] for cross-references to other pages\n- Be concise - this is a reference doc, not a narrative\n- Return ONLY the page content - no preamble, no explanation`;\n\n  const payload = {\n    model: \"claude-sonnet-4-20250514\",\n    max_tokens: 4000,\n    system: SYSTEM_PROMPT,\n    messages: [{ role: \"user\", content: userMsg }]\n  };\n  return { json: { ...ctx, payload: JSON.stringify(payload) } };\n});\n"
+      }
+    },
+    {
+      "id": "6333c3fa-898c-4bc5-8791-427629fa842d",
+      "name": "Claude API - Generate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        4780,
+        520
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{$json.payload}}",
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "993bd3aa-b2fa-4971-9373-5a9dc8aa8836",
+      "name": "Parse Page Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5040,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const pageCtx = $('Assemble Generate Req').item.json;\n  const raw = item.json.content[0].text;\n  const page_content = raw\n    .replace(/^```markdown\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n  return {\n    json: {\n      page_name: pageCtx.page_name,\n      page_content,\n      knowledge_folder_id: pageCtx.knowledge_folder_id,\n      ingest_id: pageCtx.ingest_id,\n      business_id: pageCtx.business_id,\n      client: pageCtx.client,\n      asset_hash: pageCtx.asset_hash\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "49c87d69-27e1-4d35-9e9d-4f88a158dd24",
+      "name": "Find Existing Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        5300,
+        520
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files?q=name='${$json.page_name}.md' and '${$json.knowledge_folder_id}' in parents and trashed=false&fields=files(id,name)` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "a024dee0-2750-4463-bc7c-d6c5869c99d1",
+      "name": "IF Existing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5560,
+        520
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.files.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "1310b417-3f42-42a0-9c86-5f601ac22903",
+      "name": "Write Page - Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        5820,
+        300
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://www.googleapis.com/upload/drive/v3/files/${$json.files[0].id}?uploadType=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {},
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "string",
+        "body": "={{ $('Parse Page Content').item.json.page_content }}"
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "419bc56c-9092-4de1-a08f-4f3cb25f39d7",
+      "name": "Create File Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        5820,
+        740
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Parse Page Content').item.json.page_name + '.md', parents: [$('Parse Page Content').item.json.knowledge_folder_id], mimeType: 'text/plain' }) }}"
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "0f5482dc-e2d4-4be4-a5d5-ba04e23cfe4f",
+      "name": "Write Page - Create",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        6080,
+        740
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://www.googleapis.com/upload/drive/v3/files/${$json.id}?uploadType=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {},
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "text/plain"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "string",
+        "body": "={{ $('Parse Page Content').item.json.page_content }}"
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "128773db-f663-4f69-becf-15a5e8529205",
+      "name": "Capture Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6340,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const pageCtx = $('Parse Page Content').item.json;\n  const genResult = $('Claude API - Generate').item.json;\n  const file_id = item.json.id || null;\n  const tokens_input = (genResult.usage && genResult.usage.input_tokens) ? genResult.usage.input_tokens : 0;\n  const tokens_output = (genResult.usage && genResult.usage.output_tokens) ? genResult.usage.output_tokens : 0;\n  return {\n    json: {\n      page_name: pageCtx.page_name,\n      file_id,\n      success: !!file_id,\n      tokens_input,\n      tokens_output,\n      ingest_id: pageCtx.ingest_id,\n      business_id: pageCtx.business_id,\n      knowledge_folder_id: pageCtx.knowledge_folder_id\n    }\n  };\n});\n"
+      }
+    },
+    {
+      "id": "23cb274d-1401-4491-aa6c-5edd88ad55a5",
+      "name": "Collect Totals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6600,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nconst ctx = $('Capture Ingest ID').first().json;\n\nconst pages_affected = items.map(item => ({\n  name: item.json.page_name,\n  file_id: item.json.file_id || null,\n  status: item.json.success ? 'written' : 'error'\n}));\n\nconst sonnet_input_tokens = items.reduce((sum, item) => sum + (item.json.tokens_input || 0), 0);\nconst sonnet_output_tokens = items.reduce((sum, item) => sum + (item.json.tokens_output || 0), 0);\n\nconst extractUsage = $('Claude API - Extract').first().json.usage || {};\nconst routeUsage = $('Claude API - Route').first().json.usage || {};\n\nreturn [{\n  json: {\n    pages_affected,\n    sonnet_input_tokens,\n    sonnet_output_tokens,\n    extract_usage: extractUsage,\n    route_usage: routeUsage,\n    ingest_id: ctx.ingest_id,\n    business_id: ctx.business_id,\n    business_id_safe: ctx.business_id_safe,\n    asset_type_safe: ctx.asset_type_safe\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "ed770ef0-675b-47b1-a940-62378f6b55fb",
+      "name": "Assemble Validate Req",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6860,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nreturn items.map(item => {\n  const totals = item.json;\n  const routeCtx = $('Assemble Route Req').first().json;\n  const extractions = routeCtx.extractions || [];\n\n  const routingTable = $('Parse Routing Table').first().json;\n  const routingTableStr = JSON.stringify(routingTable, null, 2);\n\n  const registryCtx = $('Parse Registry').first().json;\n  const pageRegistry = registryCtx.page_registry || [];\n  const pageRegistryStr = pageRegistry.join('\\n');\n\n  const userMsg = `Validate this wikification run.\n\nOriginal extractions (${extractions.length} total):\n${JSON.stringify(extractions, null, 2)}\n\nRouting table (extraction IDs assigned to each page):\n${routingTableStr}\n\nPages written (${totals.pages_affected.length} total):\n${JSON.stringify(totals.pages_affected, null, 2)}\n\n<page_registry>\n${pageRegistryStr}\n</page_registry>\n\nCheck:\n1. Coverage: use the routing table above to verify every extraction ID appears in at least one page assignment. List any IDs missing from the routing table as dropped_extractions. Use the PAGE-REGISTRY to determine which pages are valid for this client -- only flag missing coverage for pages that are Active in the registry.\n2. Flags: note any quality issues (contradictions, unclear routing)\n\nRespond with JSON only. No preamble. No markdown fences.\nFormat: {\"coverage_pass\": true, \"flags\": [], \"dropped_extractions\": []}`;\n\n  const payload = {\n    model: \"claude-haiku-4-5-20251001\",\n    max_tokens: 500,\n    system: \"Use the PAGE-REGISTRY to determine which pages are valid for this client. Only flag missing coverage for pages that are Active in the registry.\",\n    messages: [{ role: \"user\", content: userMsg }]\n  };\n  return { json: { ...totals, payload: JSON.stringify(payload) } };\n});"
+      }
+    },
+    {
+      "id": "21c8e6af-be3f-44d7-aecc-b5716253578e",
+      "name": "Claude API - Validate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        7120,
+        520
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{$json.payload}}",
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "9169273f-f6a5-4082-aea3-7437cc76f254",
+      "name": "Parse Validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7380,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nreturn items.map(item => {\n  const raw = item.json.content[0].text;\n  const clean = raw\n    .replace(/^```json\\s*/i, '')\n    .replace(/^```\\s*/i, '')\n    .replace(/```\\s*$/i, '')\n    .trim();\n  try {\n    return { json: JSON.parse(clean) };\n  } catch(e) {\n    return { json: { coverage_pass: false, flags: ['validation_parse_error'], dropped_extractions: [] } };\n  }\n});\n"
+      }
+    },
+    {
+      "id": "5f027c87-7470-4293-bf16-7d7f09f36b1b",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7640,
+        520
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst items = $input.all();\nconst totals = $('Collect Totals').first().json;\nconst validation = $('Parse Validation').first().json;\n\nconst validateUsage = $('Claude API - Validate').first().json.usage || {};\nconst extractUsage = totals.extract_usage || {};\nconst routeUsage = totals.route_usage || {};\n\nconst haiku_in = (extractUsage.input_tokens || 0) + (routeUsage.input_tokens || 0) + (validateUsage.input_tokens || 0);\nconst haiku_out = (extractUsage.output_tokens || 0) + (routeUsage.output_tokens || 0) + (validateUsage.output_tokens || 0);\n\nconst token_cost = Math.round((\n  haiku_in * (0.80 / 1000000) + haiku_out * (4.00 / 1000000) +\n  (totals.sonnet_input_tokens || 0) * (3.00 / 1000000) +\n  (totals.sonnet_output_tokens || 0) * (15.00 / 1000000)\n) * 1000000) / 1000000;\n\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\nconst pagesArray = (totals.pages_affected || []).map(p => pgEscape(p.name || ''));\nconst pages_array_sql = '{' + pagesArray.join(',') + '}';\n\nconst rawResult = {\n  pages_affected: totals.pages_affected,\n  token_cost,\n  coverage_pass: validation.coverage_pass,\n  flags: validation.flags || [],\n  ingest_id: totals.ingest_id\n};\n\nreturn [{\n  json: {\n    pages_affected: totals.pages_affected,\n    pages_array_sql,\n    token_cost,\n    validation,\n    ingest_id: totals.ingest_id,\n    raw_result_safe: pgEscape(JSON.stringify(rawResult))\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "3b750935-c80e-46f1-9001-c21d6e5e41cf",
+      "name": "Update Ingest Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        7900,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_wiki_ingest_log\nSET\n  status = 'wikified',\n  pages_affected = '{{ $json.pages_array_sql }}'::text[],\n  token_cost = {{ $json.token_cost }},\n  wikified_at = NOW()\nWHERE id = '{{ $json.ingest_id }}'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "b75a4d14-b866-482f-8ec4-6047125e59f4",
+      "name": "Respond: Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        8160,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, pages_affected: $('Prepare HC Data').item.json.pages_affected, token_cost: $('Prepare HC Data').item.json.token_cost, validation: $('Prepare HC Data').item.json.validation }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "d18b871a-0587-4b34-88fd-1f0e01642065",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        8160,
+        740
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'AOS-Intel-Asset-Wikifier-V2',\n  '{{ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'AOS',\n  'mrminor',\n  'ok',\n  '{{ $(\"Prepare HC Data\").item.json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "id": "75ba9b8d-f41f-4a8e-b6df-82bacd745bc0",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        960
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "01513f46-61f2-4024-a317-86c6f36489a0",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        360,
+        960
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name, layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'AOS-Intel-Asset-Wikifier-V2',\n  '{{ID}}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'AOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message.replace(/\\'/g, \"''\") }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message.replace(/\\'/g, \"''\") }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "If Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Skip Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Intake": {
+      "main": [
+        [
+          {
+            "node": "Capture Ingest ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Ingest ID": {
+      "main": [
+        [
+          {
+            "node": "Find Registry File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Registry File": {
+      "main": [
+        [
+          {
+            "node": "Load Registry Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Registry Content": {
+      "main": [
+        [
+          {
+            "node": "Parse Registry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Registry": {
+      "main": [
+        [
+          {
+            "node": "Assemble Extract Req",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Extract Req": {
+      "main": [
+        [
+          {
+            "node": "Claude API - Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API - Extract": {
+      "main": [
+        [
+          {
+            "node": "Parse Extractions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extractions": {
+      "main": [
+        [
+          {
+            "node": "Assemble Route Req",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Route Req": {
+      "main": [
+        [
+          {
+            "node": "Claude API - Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API - Route": {
+      "main": [
+        [
+          {
+            "node": "Parse Routing Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Routing Table": {
+      "main": [
+        [
+          {
+            "node": "Prepare Page Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Page Items": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches": {
+      "main": [
+        [
+          {
+            "node": "Collect Totals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Assemble Generate Req",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Generate Req": {
+      "main": [
+        [
+          {
+            "node": "Claude API - Generate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API - Generate": {
+      "main": [
+        [
+          {
+            "node": "Parse Page Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Page Content": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Page": {
+      "main": [
+        [
+          {
+            "node": "IF Existing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Existing?": {
+      "main": [
+        [
+          {
+            "node": "Write Page - Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create File Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Page - Update": {
+      "main": [
+        [
+          {
+            "node": "Capture Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create File Metadata": {
+      "main": [
+        [
+          {
+            "node": "Write Page - Create",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Page - Create": {
+      "main": [
+        [
+          {
+            "node": "Capture Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Result": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Totals": {
+      "main": [
+        [
+          {
+            "node": "Assemble Validate Req",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Validate Req": {
+      "main": [
+        [
+          {
+            "node": "Claude API - Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API - Validate": {
+      "main": [
+        [
+          {
+            "node": "Parse Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Validation": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Update Ingest Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Ingest Log": {
+      "main": [
+        [
+          {
+            "node": "Respond: Success",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v0",
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

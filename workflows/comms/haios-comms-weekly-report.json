@@ -1,0 +1,346 @@
+{
+  "name": "HAIOS: Comms - Weekly Report [L2]",
+  "description": "Monday morning weekly digest sent to #haios-reports aggregating 3P landscape signals and 1P operational trends. Complements the Daily Digest by covering weekly cadence intel.",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual",
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        256,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const runId = 'weekly-report-' + new Date().toISOString().split('T')[0] + '-' + Math.random().toString(36).substring(2, 8);\nconst now = new Date();\nconst weekEnd = now.toISOString();\nconst weekStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();\nconst weekLabel = `${new Date(weekStart).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}–${now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;\n\nreturn [{ json: { run_id: runId, week_start: weekStart, week_end: weekEnd, week_label: weekLabel, started_at: now.toISOString() } }];"
+      },
+      "id": "set_ctx",
+      "name": "Set Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  class,\n  theme,\n  COUNT(*) AS signal_count,\n  (array_agg(landscape_summary ORDER BY analysis_date DESC NULLS LAST))[1] AS top_gist,\n  MAX(analysis_date) AS latest_date,\n  (array_agg(signal_source ORDER BY analysis_date DESC NULLS LAST))[1] AS top_signal_source\nFROM aos_intel_analysis\nWHERE class IN ('landscape', 'landscape_watch')\n  AND analysis_date > NOW() - INTERVAL '7 days'\n  AND theme IS NOT NULL\n  AND action_status != 'dismissed'\n  AND NOT (class = 'landscape_watch' AND theme IN (\n    'personal_social','personal_travel','off-topic','general_opinion',\n    'general-discussion','community','ai_general','cultural-reference',\n    'agent-personality','unclear',\n    'personal_narrative','community_discussion','philosophy','team_news'\n  ))\n  AND NOT (class = 'landscape' AND theme IN (\n    'personal_social','personal_travel','off-topic','general_opinion',\n    'general-discussion','community','ai_general','cultural-reference',\n    'agent-personality','unclear',\n    'personal_narrative','community_discussion','philosophy','team_news',\n    'sports_commentary','advertising','general-interest','cultural_commentary'\n  ))\n  AND NOT (\n    signal_type IN ('regulation','supply-side','decay')\n    AND actionability IN ('agency','personal')\n  )\nGROUP BY class, theme\nORDER BY class ASC, signal_count DESC",
+        "options": {}
+      },
+      "id": "query_landscape",
+      "name": "Query Landscape Intel",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        752,
+        304
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function firstSentence(text, maxLen) {\n  if (maxLen === undefined) maxLen = 150;\n  var match = text.match(/^(.+?[.!?])\\s/);\n  if (match && match[1].length <= 200) return match[1];\n  if (text.length <= maxLen) return text;\n  return text.slice(0, maxLen) + '…';\n}\n\nconst rows = $input.all().map(r => r.json);\nconst ctx = $('Set Context').first().json;\n\nconst landscape = rows.filter(r => r.class === 'landscape');\nconst watchItems = rows.filter(r => r.class === 'landscape_watch');\n\nconst totalSignals = landscape.reduce((sum, r) => sum + parseInt(r.signal_count || 0), 0);\nconst totalThemes = landscape.length;\n\nconst significantThemes = landscape.filter(r => parseInt(r.signal_count) >= 2);\n\nconst lines = [];\nlines.push(`📰 *WEEKLY LANDSCAPE DIGEST — ${ctx.week_label}*`);\nlines.push('');\nlines.push(`*What the field said this week:* ${totalSignals} signals across ${totalThemes} themes`);\nlines.push('');\n\nif (significantThemes.length === 0) {\n  lines.push('• No recurring themes this week (all themes had only 1 signal)');\n} else {\n  lines.push('🌐 *Top Themes*');\n  for (const item of significantThemes.slice(0, 12)) {\n    const gist = item.top_gist ? firstSentence(String(item.top_gist)) : 'No summary available';\n    lines.push(`• *${item.theme}* (${item.signal_count}) — ${gist}`);\n  }\n  if (significantThemes.length > 12) {\n    lines.push(`  → ${significantThemes.length - 12} more themes with 2+ signals`);\n  }\n}\nlines.push('');\n\nconst watchMap = new Map();\nfor (const item of watchItems) {\n  const key = item.top_gist || '';\n  if (!watchMap.has(key)) {\n    watchMap.set(key, { top_gist: key, themes: [], signal_source: item.top_signal_source || null });\n  }\n  watchMap.get(key).themes.push(item.theme);\n}\nconst dedupedWatch = Array.from(watchMap.values());\n\nif (dedupedWatch.length > 0) {\n  lines.push('⚠️ *Watch List* (' + dedupedWatch.length + ' item' + (dedupedWatch.length !== 1 ? 's' : '') + ' flagged for review)');\n  for (const item of dedupedWatch) {\n    const gist = item.top_gist ? firstSentence(String(item.top_gist)) : 'No summary available';\n    const themeStr = item.themes.join(', ');\n    const src = item.signal_source ? item.signal_source.replace(/^twitter\\//, '@').replace(/^blog\\//, '') + ': ' : '';\n    lines.push(`• ${src}${gist} — themes: ${themeStr}`);\n  }\n  lines.push('');\n}\n\n// Win/Loss section -- merged from parallel branch\nconst winLossRow = rows.find(r => r.section !== undefined);\nif (winLossRow && winLossRow.section) {\n  lines.push('');\n  lines.push(winLossRow.section);\n}\nlines.push('_Landscape = awareness only. Actionable best practices surface in the daily digest._');\n\nconst message = lines.join('\\n');\n\nreturn [{ json: {\n  slack_message: message,\n  total_signals: totalSignals,\n  total_themes: totalThemes,\n  significant_themes: significantThemes.length,\n  watch_items: dedupedWatch.length\n} }];"
+      },
+      "id": "compile_report",
+      "name": "Compile Weekly Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "haios-reports"
+        },
+        "text": "={{ $json.slack_message }}",
+        "otherOptions": {}
+      },
+      "id": "send_slack",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1264,
+        304
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst slackData = $('Compile Weekly Report').first().json;\nconst rawResult = JSON.stringify({\n  total_signals: slackData.total_signals || 0,\n  total_themes: slackData.total_themes || 0,\n  significant_themes: slackData.significant_themes || 0,\n  watch_items: slackData.watch_items || 0\n});\nreturn [{ json: { raw_result_safe: pgEscape(rawResult) } }];"
+      },
+      "id": "prepare_hc",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1504,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Weekly-Report',\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "success_log",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "error_trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        256,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Weekly-Report',\n  '{{ $workflow.id }}',\n  '{{ $json.execution.id }}',\n  '{{ ($json.execution.lastNodeExecuted || \"unknown\").replace(/\\'/g, \"''\") }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ ($json.execution.error.message || \"Unknown error\").substring(0, 2000).replace(/\\'/g, \"''\") }}',\n  jsonb_build_object(\n    'node', '{{ ($json.execution.lastNodeExecuted || \"unknown\").replace(/\\'/g, \"''\") }}',\n    'error', '{{ ($json.execution.error.message || \"unknown error\").substring(0, 200).replace(/\\'/g, \"''\") }}'\n  ),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "error_log",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        512,
+        656
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  p.exit_state::text AS exit_state,\n  p.win_loss_reason_code::text AS reason_code,\n  p.win_loss_reason_text,\n  p.retainer_mrr,\n  p.deal_value_estimate,\n  p.exit_state_at,\n  EXTRACT(EPOCH FROM (now() - p.exit_state_at)) / 86400.0 AS days_since_close\nFROM agency_pipeline p\nWHERE p.exit_state IS NOT NULL\n  AND NOT (COALESCE(p.exit_state_reason,'') ILIKE '%test%' OR COALESCE(p.exit_state_reason,'') ILIKE '%cleanup%')\nORDER BY p.exit_state_at DESC;",
+        "options": {}
+      },
+      "id": "query_winloss",
+      "name": "Query: Win/Loss",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        752,
+        512
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const WIN_STATES  = ['closed-won'];\nconst LOSS_STATES = ['closed-lost-noFit', 'closed-lost-stalled'];\nconst KILL_STATES = ['closed-killed'];\nconst WEEK_DAYS = 7;\nconst REASON_LABELS = {\n  priceFit: 'Price/Fit', scopeMisalign: 'Scope', timing: 'Timing', competitor: 'Competitor',\n  decisionMakerChange: 'DM change', internalDeprioritize: 'Deprioritized', other: 'Other'\n};\n\nfunction fmtVal(v) {\n  const n = Number(v || 0);\n  return n.toLocaleString('en-US', {maximumFractionDigits: 0});\n}\n\nfunction summarize(rows) {\n  const won    = rows.filter(r => WIN_STATES.includes(r.exit_state)).length;\n  const lost   = rows.filter(r => LOSS_STATES.includes(r.exit_state)).length;\n  const killed = rows.filter(r => KILL_STATES.includes(r.exit_state)).length;\n  const winRate = (won + lost) > 0 ? Math.round(100 * won / (won + lost)) : null;\n  const valueWon = rows\n    .filter(r => WIN_STATES.includes(r.exit_state))\n    .reduce((sum, r) => sum + Number(r.retainer_mrr != null ? r.retainer_mrr : (r.deal_value_estimate != null ? r.deal_value_estimate : 0)), 0);\n  const lossByReason = {};\n  rows.filter(r => LOSS_STATES.includes(r.exit_state)).forEach(r => {\n    const code = r.reason_code || 'other';\n    lossByReason[code] = (lossByReason[code] || 0) + 1;\n  });\n  return { won, lost, killed, winRate, valueWon, lossByReason };\n}\n\nconst rows = $input.all().map(r => r.json);\n\nif (rows.length === 0) {\n  return [{ json: { section: '\\uD83C\\uDFC6 *Win/Loss* \\u2014 no closed deals yet.' } }];\n}\n\nconst thisWeek = rows.filter(r => Number(r.days_since_close) <= WEEK_DAYS);\nconst tw = summarize(thisWeek);\nconst cu = summarize(rows);\n\nconst lines = ['\\uD83C\\uDFC6 *Win/Loss*'];\n\nconst twRate   = tw.winRate !== null ? ` (${tw.winRate}% win)` : '';\nconst twKilled = tw.killed > 0 ? ` \\u00B7 ${tw.killed} disqualified` : '';\nlines.push(`*This week:* ${tw.won}W / ${tw.lost}L${twRate} \\u00B7 $${fmtVal(tw.valueWon)} won${twKilled}`);\n\nconst cuRate = cu.winRate !== null ? ` (${cu.winRate}% win)` : '';\nlines.push(`*Cumulative:* ${cu.won}W / ${cu.lost}L${cuRate} \\u00B7 $${fmtVal(cu.valueWon)} won`);\n\nconst reasonEntries = Object.entries(cu.lossByReason).sort((a, b) => b[1] - a[1]);\nif (reasonEntries.length > 0) {\n  const parts = reasonEntries.map(([code, cnt]) => `${REASON_LABELS[code] || code} ${cnt}`);\n  lines.push(`*Loss reasons (cumulative):* ${parts.join(' \\u00B7 ')}`);\n} else {\n  lines.push('*Loss reasons (cumulative):* none');\n}\n\nreturn [{ json: { section: lines.join('\\n') } }];\n"
+      },
+      "id": "format_winloss",
+      "name": "Format: Win/Loss",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Weekly Monday 7am PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        256,
+        256
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Context": {
+      "main": [
+        [
+          {
+            "node": "Query Landscape Intel",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query: Win/Loss",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Landscape Intel": {
+      "main": [
+        [
+          {
+            "node": "Compile Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Weekly Report": {
+      "main": [
+        [
+          {
+            "node": "Send to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Slack": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query: Win/Loss": {
+      "main": [
+        [
+          {
+            "node": "Format: Win/Loss",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format: Win/Loss": {
+      "main": [
+        [
+          {
+            "node": "Compile Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Monday 7am PT": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "errorWorkflow": "{{WORKFLOW_ID}}"
+  }
+}

@@ -1,0 +1,1017 @@
+{
+  "name": "HAIOS: Slack Inbound V3 (Control Plane) [L2]",
+  "nodes": [
+    {
+      "parameters": {
+        "trigger": [
+          "message"
+        ],
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "{{SLACK_ID}}"
+        },
+        "options": {}
+      },
+      "id": "trigger",
+      "name": "Slack Trigger",
+      "type": "n8n-nodes-base.slackTrigger",
+      "position": [
+        0,
+        480
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "typeVersion": 1,
+      "credentials": {
+        "slackApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              },
+              "leftValue": "={{ $json.bot_id }}",
+              "rightValue": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "filter",
+      "name": "Filter Bot Messages",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        224,
+        384
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const message = $input.first().json;\nconst text = (message.text || message.chatInput || '').trim().toLowerCase();\nconst userId = message.user;\nconst ts = message.ts;\nconst channel = message.channel;\n\nconst commands = {\n  'pause': { action: 'pause_operations', description: 'Pause all automated operations' },\n  'resume': { action: 'resume_operations', description: 'Resume automated operations' },\n  'status': { action: 'get_status', description: 'Get current system status' },\n  'help': { action: 'show_help', description: 'Show available commands' },\n  'kill': { action: 'kill_switch', description: 'Emergency stop all operations' }\n};\n\nlet parsed = {\n  raw_text: message.text,\n  user_id: userId,\n  timestamp: ts,\n  channel: channel,\n  is_command: false,\n  command: null,\n  action: null,\n  parameters: {},\n  scope: 'global'\n};\n\nfor (const [cmd, info] of Object.entries(commands)) {\n  if (text.startsWith(cmd)) {\n    parsed.is_command = true;\n    parsed.command = cmd;\n    parsed.action = info.action;\n    const rest = text.slice(cmd.length).trim();\n    parsed.parameters = { rest };\n    if (rest && ['haios', 'aos', 'ecom', 'mi'].includes(rest)) {\n      parsed.scope = rest;\n    }\n    break;\n  }\n}\n\nif (!parsed.is_command) {\n  parsed.action = 'general_message';\n}\n\nreturn [{ json: parsed }];"
+      },
+      "id": "parse",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        448,
+        192
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_async_commands (source, sender, command, processing, workflow_id, check_id, component) VALUES ('slack', '{\"user_id\": \"{{ $json.user_id }}\", \"channel\": \"{{ $json.channel }}\"}', '{\"raw\": \"{{ $json.raw_text }}\", \"action\": \"{{ $json.action }}\", \"is_command\": {{ $json.is_command }}, \"scope\": \"{{ $json.scope }}\"}', '{\"status\": \"received\", \"received_at\": \"{{ new Date().toISOString() }}\"}', '{{WORKFLOW_ID}}', 'slack-inbound-log', 'Log to Database') RETURNING id;",
+        "options": {}
+      },
+      "id": "log",
+      "name": "Log to Database",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        672,
+        192
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_system_state SET state = 'killed', updated_at = NOW(), updated_by = 'slack_command', reason = 'Kill command from Slack' WHERE scope = '{{ $('Parse Command').item.json.scope }}' OR scope = 'global' RETURNING scope, state;",
+        "options": {}
+      },
+      "id": "kill_db",
+      "name": "Execute Kill",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        1568,
+        -32
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "alert"
+            },
+            {
+              "name": "content",
+              "value": "🛑 *KILL SWITCH ACTIVATED* Scope: `{{ $('Parse Command').first().json.scope }}` All operations for this scope are now HALTED. Use `resume` or `resume [scope]` to restore."
+            },
+            {
+              "name": "severity",
+              "value": "critical"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "kill_confirm",
+      "name": "Kill Confirm",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1792,
+        128
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE haios_system_state SET state = 'active', updated_at = NOW(), updated_by = 'slack_command', reason = 'Resume command from Slack' WHERE scope = '{{ $('Parse Command').item.json.scope }}' OR scope = 'global' RETURNING scope, state;",
+        "options": {}
+      },
+      "id": "resume_db",
+      "name": "Execute Resume",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        1568,
+        176
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "status"
+            },
+            {
+              "name": "content",
+              "value": "✅ *OPERATIONS RESUMED* Scope: `{{ $('Parse Command').first().json.scope }}` All operations for this scope are now ACTIVE."
+            },
+            {
+              "name": "severity",
+              "value": "info"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "resume_confirm",
+      "name": "Resume Confirm",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1792,
+        320
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT scope, state, updated_at, updated_by, reason FROM haios_system_state ORDER BY CASE scope WHEN 'global' THEN 0 ELSE 1 END, scope;",
+        "options": {}
+      },
+      "id": "status_db",
+      "name": "Query Status",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        1568,
+        464
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nlet statusLines = ['*System Status*', ''];\nfor (const row of rows) {\n  const icon = row.state === 'active' ? '🟢' : row.state === 'killed' ? '🔴' : '🟡';\n  statusLines.push(`${icon} *${row.scope}*: ${row.state}`);\n}\nreturn [{ json: { status_message: statusLines.join('\\n') } }];"
+      },
+      "id": "format_status",
+      "name": "Format Status",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1792,
+        512
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "status"
+            },
+            {
+              "name": "content",
+              "value": "={{ $json.status_message }}"
+            },
+            {
+              "name": "severity",
+              "value": "info"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "status_respond",
+      "name": "Status Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        2016,
+        512
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "status"
+            },
+            {
+              "name": "content",
+              "value": "*Available Commands*\n\n`kill` - Emergency stop ALL operations\n`kill [scope]` - Stop operations for scope (haios, aos, ecom, mi)\n`resume` - Resume ALL operations\n`resume [scope]` - Resume operations for scope\n`status` - Show current system state\n`help` - Show this message"
+            },
+            {
+              "name": "severity",
+              "value": "info"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "help_respond",
+      "name": "Help Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        2016,
+        704
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "status"
+            },
+            {
+              "name": "content",
+              "value": "Message logged. Use `help` for available commands."
+            },
+            {
+              "name": "severity",
+              "value": "info"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "general_ack",
+      "name": "General Ack",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        2016,
+        896
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {},
+      "id": "noop",
+      "name": "Bot Message (Ignore)",
+      "type": "n8n-nodes-base.noOp",
+      "position": [
+        448,
+        480
+      ],
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "bff9028e-f755-486e-a4b8-69eb9dd10bbe",
+      "name": "When chat message received",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "position": [
+        0,
+        288
+      ],
+      "webhookId": "{{WEBHOOK_ID}}",
+      "typeVersion": 1.4
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst parsed = $('Parse Command').first()?.json || {};\n\nreturn [{\n  json: {\n    workflow_id: '{{WORKFLOW_ID}}',\n    check_id: 'slack-inbound-db-error',\n    component: 'database-operation',\n    status: 'error',\n    details: {\n      error_message: error.message || JSON.stringify(error),\n      command: parsed.command || null,\n      action: parsed.action || null,\n      user_id: parsed.user_id || null,\n      timestamp: new Date().toISOString()\n    },\n    user_message: 'Database error occurred. Your command may not have completed.'\n  }\n}];"
+      },
+      "id": "error_handler",
+      "name": "Handle DB Error",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1792,
+        -96
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Slack-Inbound', '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Log Error to Health',\n  'HAIOS', 'mrminor', 'error',\n  '{{ $json.error_msg_safe }}',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "log_error",
+      "name": "Log Error to Health",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        2016,
+        -96
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message_type",
+              "value": "alert"
+            },
+            {
+              "name": "content",
+              "value": "⚠️ *Database Error*\n{{ $json.user_message }}"
+            },
+            {
+              "name": "severity",
+              "value": "high"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "error_response",
+      "name": "Error Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        2240,
+        -96
+      ],
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1120
+      ],
+      "id": "fb89790d-07aa-4e60-b6e5-fcdbe3351e14",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, error_message, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Slack-Inbound', '{{WORKFLOW_ID}}',\n  '{{ $json.exec_id_safe }}',\n  '{{ $json.last_node_safe }}',\n  'HAIOS', 'mrminor', 'error',\n  '{{ $json.error_msg_safe }}',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "90ac0c80-0a0a-4d44-9106-fe6e57f21eac",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "position": [
+        224,
+        1120
+      ],
+      "typeVersion": 2.5,
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8b5f4b87-2ab5-45e8-ba33-f0903effcb6c",
+              "name": "action",
+              "value": "={{ $('Parse Command').first().json.action }}",
+              "type": "string"
+            },
+            {
+              "id": "67a9d53d-44e3-47e4-94a8-145a481d8e59",
+              "name": "command",
+              "value": "={{ $('Parse Command').first().json.command }}",
+              "type": "string"
+            },
+            {
+              "id": "552a3429-1836-43c3-80a2-4a6dd5ddbdec",
+              "name": "scope",
+              "value": "={{ $('Parse Command').first().json.scope }}",
+              "type": "string"
+            },
+            {
+              "id": "bd3439b6-973b-4da4-b8c5-e61986023de1",
+              "name": "is_command",
+              "value": "={{ $('Parse Command').first().json.is_command }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        896,
+        464
+      ],
+      "id": "d7ed5727-b1fc-40f4-a084-469f459969ff",
+      "name": "Merge Parsed Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "const action = $json.action || '';\nlet route = 'fallback';\n\nif (action === 'kill_switch') route = 'kill';\nelse if (action === 'resume_operations') route = 'resume';\nelse if (action === 'get_status') route = 'status';\nelse if (action === 'show_help') route = 'help';\n\nreturn [{ json: { ...$json, route } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        464
+      ],
+      "id": "764bb53c-3f53-448a-91e0-7131abf7dd34",
+      "name": "Route by Action1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "kill",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "f7c47d88-da11-4460-993c-05313b5e5035"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "578103ca-1d03-4ca6-9e35-7baf59ea3354",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "resume",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "c10c3cb5-84ae-4d88-9516-be2fcaa1cbd9",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "05107a9b-034e-4a7e-ab81-34d9be366867",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "help",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1344,
+        416
+      ],
+      "id": "76ec3c6d-77a9-4af4-9d2d-12f325c4e8c7",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component, workflow_id, execution_id, node_name,\n  layer, business_id, state, raw_result, timestamp\n) VALUES (\n  'HAIOS-Comms-Slack-Inbound',\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2464,
+        480
+      ],
+      "id": "9d3116e8-71a0-4736-aebe-3c4a0fcf353b",
+      "name": "Success: Log",
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\n// Get command context from Parse Command\nconst parsed = $('Parse Command').first()?.json || {};\nconst rawResult = JSON.stringify({\n  action: parsed.action || 'unknown',\n  command: parsed.command || null,\n  scope: parsed.scope || 'global',\n  is_command: parsed.is_command || false\n});\n\nreturn [{\n  json: {\n    raw_result_safe: pgEscape(rawResult)\n  }\n}];"
+      },
+      "id": "a3dfa0e3-1248-4137-b8cd-be3c72d513dd",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst item = $input.all()[0].json;\nconst errorMsg = item?.execution?.error?.message ?? 'Unknown error';\nconst lastNode = item?.execution?.lastNodeExecuted ?? 'Unknown';\nconst execId = item?.execution?.id ?? '';\nconst rawResult = JSON.stringify({ error: errorMsg, node: lastNode });\nreturn [{ json: {\n  exec_id_safe: pgEscape(execId),\n  last_node_safe: pgEscape(lastNode),\n  error_msg_safe: pgEscape(errorMsg),\n  raw_result_safe: pgEscape(rawResult)\n} }];"
+      },
+      "id": "prepare_hc_error",
+      "name": "Prepare HC Data (Error)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\nconst item = $input.all()[0].json;\nconst errorMsg = item?.details?.error_message ?? 'DB operation failed';\nconst component = item?.component ?? 'unknown';\nconst rawResult = JSON.stringify({ component: component, error: errorMsg });\nreturn [{ json: {\n  error_msg_safe: pgEscape(errorMsg),\n  component_safe: pgEscape(component),\n  raw_result_safe: pgEscape(rawResult)\n} }];"
+      },
+      "id": "prepare_hc_dberror",
+      "name": "Prepare HC Data (DB Error)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1904,
+        -96
+      ]
+    }
+  ],
+  "connections": {
+    "Slack Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter Bot Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Filter Bot Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Bot Messages": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Bot Message (Ignore)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Log to Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Database": {
+      "main": [
+        [
+          {
+            "node": "Merge Parsed Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Kill": {
+      "main": [
+        [
+          {
+            "node": "Kill Confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Resume": {
+      "main": [
+        [
+          {
+            "node": "Resume Confirm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Status": {
+      "main": [
+        [
+          {
+            "node": "Format Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Status": {
+      "main": [
+        [
+          {
+            "node": "Status Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle DB Error": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data (DB Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error to Health": {
+      "main": [
+        [
+          {
+            "node": "Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Parsed Data": {
+      "main": [
+        [
+          {
+            "node": "Route by Action1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Action1": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Execute Kill",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute Resume",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Help Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "General Ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "General Ack": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kill Confirm": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resume Confirm": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status Response": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Help Response": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data (Error)": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data (DB Error)": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "executionTimeout": -1
+  }
+}

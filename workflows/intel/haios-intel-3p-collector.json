@@ -1,0 +1,842 @@
+{
+  "name": "HAIOS: Intel - 3P Collector [L2]",
+  "description": "Nightly collector: Twitter posts from 13 thought leaders (Xpoz MCP) + Anthropic blog sources (HTTP scrape). Upserts to aos_intel_raw_signals.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {}
+          ]
+        }
+      },
+      "id": "36dd85fc-ed7a-4fb5-871e-55ed01f2dbee",
+      "name": "Daily midnight PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -128,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.twitterResults = [];\nsd.blogResults = [];\nsd.twitterSourceIds = [];\nsd.blogSourceIds = [];\nsd.xpozConsumed = 0;\nreturn [{ json: { initialized: true, ts: new Date().toISOString() } }];"
+      },
+      "id": "2ae770bd-ee3d-4979-b0d9-098fd4a880b7",
+      "name": "Init Run State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM aos_intel_sources WHERE source_type = 'twitter' AND active = true ORDER BY source_id",
+        "options": {}
+      },
+      "id": "7fb2912e-d108-4025-ae14-38a00484b7fb",
+      "name": "Query Twitter Sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        320,
+        704
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst rawPosts = sd.twitterResults || [];\n\nconst seen = new Set();\nconst unique = [];\nfor (const post of rawPosts) {\n  const tweetId = String(post.id || post.tweetId || post.tweet_id || '');\n  if (tweetId && !seen.has(tweetId)) {\n    seen.add(tweetId);\n    unique.push(post);\n  }\n}\n\n// Signal quality gate\nconst filtered = unique.filter(function(post) {\n  const content = String(post.text || post.fullText || post.content || '');\n\n  // Skip retweets\n  if (content.startsWith('RT @')) return false;\n\n  // Skip short @replies (starts with @ AND total length < 100 chars)\n  if (content.startsWith('@') && content.length < 100) return false;\n\n  // Skip URL-only posts (just a URL, no commentary)\n  if (/^https?:\\/\\/\\S+\\s*$/.test(content.trim())) return false;\n\n  // Skip very short content (< 20 chars after stripping URLs and @mentions)\n  const stripped = content.replace(/https?:\\/\\/\\S+/g, '').replace(/@\\w+/g, '').trim();\n  if (stripped.length < 20) return false;\n\n  return true;\n});\n\nconst filtered_count = unique.length - filtered.length;\n\nconst signals = filtered.map(function(post) {\n  const tweetId = String(post.id || post.tweetId || post.tweet_id || '');\n  const tweetUrl = post.url || (tweetId ? ('https://x.com/' + (post._handle || '') + '/status/' + tweetId) : null);\n  return {\n    business_id: post._business_id || 'mrminor',\n    source_type: 'twitter',\n    data_class: 'thought_leadership',\n    source_id: tweetId,\n    title: null,\n    content: String(post.text || post.fullText || post.content || '').substring(0, 5000),\n    author: post._handle || post.authorUsername || post.author_username || post.username,\n    cl_source_id: post._source_id,\n    metadata: JSON.stringify({\n      likes: post.likeCount || post.likes || 0,\n      reposts: post.retweetCount || post.reposts || 0,\n      replies: post.replyCount || post.replies || 0,\n      views: post.viewCount || post.views || post.impressionCount || 0,\n      url: tweetUrl,\n      createdAt: post.createdAt || post.created_at || null,\n      isRepost: post.isRetweet || post.isRepost || false,\n      quotedTweet: post.quotedTweet || null\n    }),\n    scraped_at: new Date().toISOString(),\n    processed: false,\n    _filtered_count: filtered_count\n  };\n}).filter(function(s) { return s.source_id; });\n\nreturn signals.map(function(s) { return { json: s }; });"
+      },
+      "id": "fdac19a9-65c1-4c43-b7cb-2d915b865f2d",
+      "name": "Dedupe and Normalize Twitter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_intel_raw_signals (business_id, source_type, data_class, source_id, title, content, author, cl_source_id, metadata, scraped_at, processed) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::timestamptz, $11) ON CONFLICT (source_type, source_id) DO UPDATE SET scraped_at = EXCLUDED.scraped_at RETURNING source_type, source_id, cl_source_id",
+        "options": {
+          "queryReplacement": "={{ [$json.business_id, $json.source_type, $json.data_class, $json.source_id, $json.title, $json.content, $json.author, $json.cl_source_id, $json.metadata, $json.scraped_at, $json.processed] }}"
+        }
+      },
+      "id": "f6f8b65a-906e-43ca-b54d-b31192daa5ac",
+      "name": "Upsert Twitter Signals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        992,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_intel_sources SET last_ingested_at = NOW() WHERE source_id = $1 RETURNING source_id",
+        "options": {
+          "queryReplacement": "={{ [$json.cl_source_id] }}"
+        }
+      },
+      "id": "83929ea5-b579-462c-8e62-1fd23f282eb2",
+      "name": "Update Twitter Timestamps",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1216,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "a675e562-baea-4653-a68a-04ad30239640",
+      "name": "Merge Twitter and Blog",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1440,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\nfor (const item of items) {\n  const source = item.json;\n  const handle = source.config && source.config.handle;\n  const lastIngested = source.last_ingested_at;\n  const startDate = lastIngested\n    ? new Date(lastIngested).toISOString().split('T')[0]\n    : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];\n  results.push({ json: { source_id: source.source_id, business_id: source.business_id, handle: handle, startDate: startDate } });\n}\nreturn results;"
+      },
+      "id": "0793a705-be2b-43ae-a517-a28db5a9ebfa",
+      "name": "Prep Twitter Call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://mcp.xpoz.ai/mcp",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{API_KEY}}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"n8n\",\"version\":\"1.0\"}}}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "761b6755-6bcc-4305-9e5a-bca0fda89e21",
+      "name": "MCP Initialize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        992,
+        720
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\nfor (const item of items) {\n  const response = item.json;\n  const headers = response.headers || {};\n  const sessionId = headers['mcp-session-id'] || headers['Mcp-Session-Id'] || '';\n  const prepData = $('Prep Twitter Call').item.json;\n  results.push({ json: {\n    sessionId: sessionId,\n    source_id: prepData.source_id,\n    business_id: prepData.business_id,\n    handle: prepData.handle,\n    startDate: prepData.startDate\n  }});\n}\nreturn results;"
+      },
+      "id": "afe0eb27-a907-4ad6-bc17-21fc15497cd3",
+      "name": "Extract Session ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1216,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://mcp.xpoz.ai/mcp",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{API_KEY}}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            },
+            {
+              "name": "Mcp-Session-Id",
+              "value": "={{ $json.sessionId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "8ca2c931-6f0a-425e-aca4-0d30c0db8275",
+      "name": "MCP Notify Initialized",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1440,
+        720
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 8000
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\nfor (const item of items) {\n  const sessionData = $('Extract Session ID').item.json;\n  const xpozRequestBody = JSON.stringify({\n    jsonrpc: \"2.0\",\n    id: 3,\n    method: \"tools/call\",\n    params: {\n      name: \"getTwitterPostsByAuthor\",\n      arguments: {\n        username: sessionData.handle,\n        startDate: sessionData.startDate,\n        responseType: \"fast\"\n      }\n    }\n  });\n  results.push({ json: {\n    sessionId: sessionData.sessionId,\n    source_id: sessionData.source_id,\n    business_id: sessionData.business_id,\n    handle: sessionData.handle,\n    startDate: sessionData.startDate,\n    xpozRequestBody: xpozRequestBody\n  }});\n}\nreturn results;"
+      },
+      "id": "3d3400f1-8cd4-4d19-a442-24fa49122b00",
+      "name": "Prep Xpoz Call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1664,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://mcp.xpoz.ai/mcp",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{API_KEY}}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            },
+            {
+              "name": "Mcp-Session-Id",
+              "value": "={{ $json.sessionId }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.xpozRequestBody }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "9310e9e3-12ea-4082-9c7e-9010793abddb",
+      "name": "Xpoz Get Posts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1888,
+        720
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 8000
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nif (!sd.twitterResults) sd.twitterResults = [];\nif (!sd.twitterSourceIds) sd.twitterSourceIds = [];\n\nfunction parseCSVLine(line) {\n  const values = [];\n  let current = '';\n  let inQuote = false;\n  for (let i = 0; i < line.length; i++) {\n    const c = line[i];\n    if (c === '\"') {\n      if (inQuote && line[i+1] === '\"') { current += '\"'; i++; }\n      else inQuote = !inQuote;\n    } else if (c === ',' && !inQuote) {\n      values.push(current);\n      current = '';\n    } else {\n      current += c;\n    }\n  }\n  values.push(current);\n  return values;\n}\n\nfunction parseXpozTextFormat(text) {\n  if (!text || (text.indexOf('success: true') === -1 && text.indexOf('status: success') === -1)) return [];\n  const headerMatch = text.match(/results\\[\\d+\\]\\{([^}]+)\\}:/);\n  if (!headerMatch) return [];\n  const fields = headerMatch[1].split(',').map(function(f) { return f.trim(); });\n  const headerPos = text.indexOf(headerMatch[0]) + headerMatch[0].length;\n  const dataSection = text.substring(headerPos);\n  const posts = [];\n  const lines = dataSection.split('\\n');\n  for (let li = 0; li < lines.length; li++) {\n    const trimmed = lines[li].trim();\n    if (!trimmed) continue;\n    if (!trimmed.startsWith('\"') && !/^\\d/.test(trimmed)) continue;\n    const values = parseCSVLine(trimmed);\n    if (values.length > 0) {\n      const post = {};\n      fields.forEach(function(f, i) { post[f] = (values[i] !== undefined ? values[i] : null); });\n      if (post.id && /^\\d{15,}$/.test(String(post.id).trim())) posts.push(post);\n    }\n  }\n  return posts;\n}\n\nfor (const item of items) {\n  const response = item.json;\n  const prepData = $('Prep Xpoz Call').item.json;\n  const sourceId = prepData.source_id;\n  const businessId = prepData.business_id;\n  const handle = prepData.handle;\n\n  if (!sd.twitterSourceIds.includes(sourceId)) {\n    sd.twitterSourceIds.push(sourceId);\n  }\n\n  let posts = [];\n  try {\n    // SSE data is in response.data (not response.body)\n    const bodyText = response.data || response.body || '';\n    const dataLines = bodyText.match(/^data:\\s*(.+)$/mg) || [];\n    for (const line of dataLines) {\n      try {\n        const jsonStr = line.replace(/^data:\\s*/, '');\n        const parsed = JSON.parse(jsonStr);\n        const content = parsed && parsed.result && parsed.result.content ? parsed.result.content : [];\n        for (const block of content) {\n          if (block.type === 'text') {\n            try {\n              const parsedPosts = parseXpozTextFormat(block.text);\n              posts = posts.concat(parsedPosts);\n            } catch(e2) {\n              console.log('Xpoz parse error:', e2.message, block.text ? block.text.substring(0, 200) : 'null');\n            }\n          }\n        }\n      } catch(e1) {\n        console.log('SSE line parse error:', e1.message);\n      }\n    }\n  } catch(e0) {\n    console.log('Body parse error:', e0.message);\n  }\n\n  for (const post of posts) {\n    sd.twitterResults.push(Object.assign({}, post, { _source_id: sourceId, _business_id: businessId, _handle: handle }));\n  }\n  sd.xpozConsumed = (sd.xpozConsumed || 0) + posts.length;\n}\n\nreturn [{ json: { accumulated: sd.twitterResults.length, xpozConsumed: sd.xpozConsumed } }];"
+      },
+      "id": "d6ad82f3-e67b-43a0-8473-aec51723c75c",
+      "name": "Parse and Accumulate Twitter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2112,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "049f56a1-3bee-4f7b-9325-7b30ebf6a413",
+      "name": "Twitter Batch Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        544,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM aos_intel_sources WHERE source_type IN ('blog_rss','blog_scrape') AND active = true ORDER BY source_id",
+        "options": {}
+      },
+      "id": "582b6956-319f-4090-bd79-c14809bba02a",
+      "name": "Query Blog Sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        320,
+        1184
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst rawArticles = sd.blogResults || [];\n\nconst seen = new Set();\nconst unique = [];\nfor (const article of rawArticles) {\n  const url = article.source_id || article.url || '';\n  if (url && !seen.has(url)) {\n    seen.add(url);\n    unique.push(article);\n  }\n}\n\nconst signals = unique.map(function(article) {\n  const url = article.url || article.source_id || '';\n  let sourceSection = 'blog';\n  if (url.indexOf('/research') !== -1) sourceSection = 'research';\n  if (url.indexOf('/engineering') !== -1) sourceSection = 'engineering';\n\n  return {\n    business_id: article._business_id || 'mrminor',\n    source_type: 'blog',\n    data_class: 'official_publication',\n    source_id: article.source_id || article.url,\n    title: String(article.title || '').substring(0, 500),\n    content: String(article.content || '').substring(0, 5000),\n    author: article.author || null,\n    cl_source_id: article._source_id,\n    metadata: JSON.stringify({ url: url, published_date: article.published_date || null, source_section: sourceSection, tags: [] }),\n    scraped_at: new Date().toISOString(),\n    processed: false\n  };\n}).filter(function(s) { return s.source_id; });\n\nreturn signals.map(function(s) { return { json: s }; });"
+      },
+      "id": "047bfabe-87b6-4cb8-a780-c235cf358fc5",
+      "name": "Normalize Blog Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO aos_intel_raw_signals (business_id, source_type, data_class, source_id, title, content, author, cl_source_id, metadata, scraped_at, processed) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::timestamptz, $11) ON CONFLICT (source_type, source_id) DO UPDATE SET scraped_at = EXCLUDED.scraped_at, cl_source_id = EXCLUDED.cl_source_id RETURNING source_type, source_id, cl_source_id",
+        "options": {
+          "queryReplacement": "={{ [$json.business_id, $json.source_type, $json.data_class, $json.source_id, $json.title, $json.content, $json.author, $json.cl_source_id, $json.metadata, $json.scraped_at, $json.processed] }}"
+        }
+      },
+      "id": "dff60d71-4dd5-4076-adc3-42b95deae765",
+      "name": "Upsert Blog Signals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        992,
+        1008
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE aos_intel_sources SET last_ingested_at = NOW() WHERE source_id = $1 RETURNING source_id",
+        "options": {
+          "queryReplacement": "={{ [$json.cl_source_id] }}"
+        }
+      },
+      "id": "3b3fe43f-0ad8-4d40-bb43-6b7876949696",
+      "name": "Update Blog Timestamps",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1216,
+        1008
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.config.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; MRMINOR-Collector/1.0)"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "6958fa09-bd14-4ddb-8d06-454fad32a9da",
+      "name": "Fetch Blog Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        768,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst sd = $getWorkflowStaticData('global');\nif (!sd.blogResults) sd.blogResults = [];\nif (!sd.blogSourceIds) sd.blogSourceIds = [];\n\nfor (const item of items) {\n  const htmlBody = typeof item.json === 'string' ? item.json : (item.json.data || item.json.body || '');\n\n  let sourceData = null;\n  try { sourceData = $('Blog Batch Loop').item.json; } catch(e) {}\n  if (!sourceData) continue;\n\n  const sourceId = sourceData.source_id;\n  const businessId = sourceData.business_id || 'mrminor';\n  const sourceUrl = (sourceData.config && sourceData.config.url) ? sourceData.config.url : '';\n  const lastIngested = sourceData.last_ingested_at;\n  const cutoffDate = lastIngested ? new Date(lastIngested) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);\n\n  if (!sd.blogSourceIds.includes(sourceId)) sd.blogSourceIds.push(sourceId);\n\n  // Determine article type and URL base from source URL\n  // /blog redirects to /news - articles live at anthropic.com/news/<slug>\n  // /engineering - articles live at anthropic.com/engineering/<slug>, _type = engineeringArticle\n  // /research - articles live at anthropic.com/research/<slug>, _type = post\n  const isEngineering = sourceUrl.includes('/engineering');\n  const isResearch = sourceUrl.includes('/research');\n  const articleType = isEngineering ? 'engineeringArticle' : 'post';\n  let articleBaseUrl;\n  if (isEngineering) {\n    articleBaseUrl = 'https://www.anthropic.com/engineering';\n  } else if (isResearch) {\n    articleBaseUrl = 'https://www.anthropic.com/research';\n  } else {\n    // /blog -> redirects to /news; Anthropic blog posts live at /news/<slug>\n    articleBaseUrl = 'https://www.anthropic.com/news';\n  }\n\n  const articles = [];\n\n  try {\n    // Anthropic uses Next.js App Router (RSC streaming format), not __NEXT_DATA__\n    // Posts are embedded in self.__next_f.push([1,\"...\"]) script tags as Sanity CMS JSON\n    const rscPattern = /self\\.__next_f\\.push\\(\\[1,\"([\\s\\S]+?)\"\\]\\)/g;\n    let rscContent = '';\n    let rscMatch;\n    while ((rscMatch = rscPattern.exec(htmlBody)) !== null) {\n      try {\n        rscContent += JSON.parse('\"' + rscMatch[1] + '\"');\n      } catch(e) {\n        rscContent += rscMatch[1];\n      }\n    }\n\n    if (!rscContent) {\n      // Fallback: legacy __NEXT_DATA__ format\n      const nextDataMatch = htmlBody.match(/<script id=\"__NEXT_DATA__\"[^>]*>([\\s\\S]*?)<\\/script>/);\n      if (nextDataMatch) {\n        const nextData = JSON.parse(nextDataMatch[1]);\n        const props = (nextData.props && nextData.props.pageProps) ? nextData.props.pageProps : {};\n        const posts = props.posts || props.articles || props.items || props.data || [];\n        for (const p of (Array.isArray(posts) ? posts : [])) {\n          const pubDate = p.publishedAt || p.date || p.published_at || p.createdAt || null;\n          if (pubDate && new Date(pubDate) <= cutoffDate) continue;\n          const slug = p.slug || p.id || '';\n          const artUrl = slug ? (articleBaseUrl + '/' + String(slug).replace(/^\\//, '')) : sourceUrl;\n          articles.push({\n            source_id: artUrl,\n            title: p.title || p.heading || '',\n            content: String(p.description || p.excerpt || p.summary || p.content || '').substring(0, 5000),\n            author: (p.author && p.author.name) ? p.author.name : (p.authorName || p.author || null),\n            published_at: pubDate ? new Date(pubDate).toISOString() : null,\n            url: artUrl,\n            signal_type: 'blog_post',\n          });\n        }\n      }\n    } else {\n      // RSC/Sanity format: search for the correct _type based on source\n      // blog/research -> \"post\", engineering -> \"engineeringArticle\"\n      const seen = new Set();\n      let searchFrom = 0;\n      const typeMarker = '\"_type\":\"' + articleType + '\"';\n\n      while (true) {\n        const idx = rscContent.indexOf(typeMarker, searchFrom);\n        if (idx === -1) break;\n        searchFrom = idx + 1;\n\n        // Extract a window of 5000 chars to capture all article fields\n        const chunk = rscContent.substring(idx, idx + 5000);\n\n        const publishedOnMatch = chunk.match(/\"publishedOn\":\"([^\"]+)\"/);\n        const slugMatch = chunk.match(/\"slug\"\\s*:\\s*\\{\"_type\"\\s*:\\s*\"slug\"\\s*,\\s*\"current\"\\s*:\\s*\"([^\"]+)\"/);\n        const titleMatch = chunk.match(/\"title\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"/);\n        const summaryMatch = chunk.match(/\"summary\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"/);\n\n        if (!slugMatch || !titleMatch) continue;\n\n        const slugCurrent = slugMatch[1];\n        if (seen.has(slugCurrent)) continue;\n        seen.add(slugCurrent);\n\n        // publishedOn can be null for very recently published articles (Sanity CMS propagation delay)\n        // Include them unconditionally - skip date filter only when date is known and old\n        const publishedOn = publishedOnMatch ? publishedOnMatch[1] : null;\n        if (publishedOn) {\n          const pubDate = new Date(publishedOn);\n          if (pubDate <= cutoffDate) continue;\n        }\n\n        const title = titleMatch[1].replace(/\\\\u[\\dA-Fa-f]{4}/g, '?').replace(/\\\\n/g, ' ');\n        const summary = summaryMatch ? summaryMatch[1].replace(/\\\\u[\\dA-Fa-f]{4}/g, '?').replace(/\\\\n/g, ' ') : '';\n\n        const articleUrl = articleBaseUrl + '/' + slugCurrent;\n\n        articles.push({\n          source_id: articleUrl,\n          title: title,\n          content: summary.substring(0, 5000),\n          author: 'Anthropic',\n          published_at: publishedOn ? new Date(publishedOn).toISOString() : new Date().toISOString(),\n          url: articleUrl,\n          signal_type: 'blog_post',\n        });\n      }\n\n      console.log('RSC blog parse: ' + articles.length + ' articles from ' + rscContent.length + ' chars RSC, type=' + articleType + ', base=' + articleBaseUrl);\n    }\n\n  } catch(e) {\n    console.log('Blog parse error: ' + e.message);\n  }\n\n  // Push with _source_id and _business_id to match Normalize Blog Signals expectations\n  for (const a of articles) {\n    sd.blogResults.push({ ...a, _source_id: sourceId, _business_id: businessId });\n  }\n}\n\nreturn [{ json: { accumulated: sd.blogResults.length } }];"
+      },
+      "id": "254e0465-be3f-45ba-beab-0e996cfd3090",
+      "name": "Parse and Accumulate Blog",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "f5cc1b7f-a7ae-44d7-ae5f-a74ee7d49846",
+      "name": "Blog Batch Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        544,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component,\n  layer,\n  business_id,\n  state,\n  node_name,\n  raw_result,\n  workflow_id,\n  execution_id,\n  timestamp\n)\nVALUES (\n  'HAIOS-Intel-3P-Collector',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  'Log Health Check OK',\n  jsonb_build_object(\n    'status', 'ok',\n    'workflow_id', '{{WORKFLOW_ID}}',\n    'signal_count', {{ $json.signal_count }},\n    'filtered_count', 0\n  ),\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution_id }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "2934c505-41de-4024-baca-2f2f60c00f35",
+      "name": "Log Health Check OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1888,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "51d7c96e-d6c2-46b5-868b-c6cbb2cb9140",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -128,
+        1456
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component,\n  layer,\n  business_id,\n  state,\n  error_message,\n  node_name,\n  workflow_id,\n  execution_id,\n  timestamp\n)\nVALUES (\n  'HAIOS-Intel-3P-Collector',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ ($json.execution && $json.execution.error && $json.execution.error.message ? $json.execution.error.message : $json.message || \"Unknown error\").replace(/'/g, \"''\").substring(0, 2000) }}',\n  '{{ $json.execution && $json.execution.lastNodeExecuted ? $json.execution.lastNodeExecuted : \"unknown\" }}',\n  '{{WORKFLOW_ID}}',\n  '{{ $json.execution && $json.execution.id ? $json.execution.id : \"\" }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "2ee050ed-405f-4ffa-876a-57769e0290c2",
+      "name": "Log Health Check Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        96,
+        1456
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all items into a single summary\nconst items = $input.all();\nconst staticData = $getWorkflowStaticData('global');\n\nreturn [{\n  json: {\n    signal_count: items.length,\n    status: 'ok',\n    workflow_id: $workflow.id,\n    execution_id: $execution.id\n  }\n}];"
+      },
+      "id": "11a42970-ec33-43ec-9017-0afb6634253e",
+      "name": "Aggregate Run Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1664,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component,\n  layer,\n  business_id,\n  state,\n  node_name,\n  raw_result,\n  workflow_id,\n  execution_id,\n  timestamp\n)\nVALUES (\n  'HAIOS-Intel-3P-Collector',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  'PG: Schedule Heartbeat OK',\n  jsonb_build_object('heartbeat', true, 'workflow_id', '{{WORKFLOW_ID}}'),\n  '{{WORKFLOW_ID}}',\n  '{{ $execution.id }}',\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "43ef3e95-1429-4277-ae97-beb410d10d30",
+      "name": "PG: Schedule Heartbeat OK",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        96,
+        1152
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Init Run State": {
+      "main": [
+        [
+          {
+            "node": "Query Twitter Sources",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Query Blog Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Twitter Sources": {
+      "main": [
+        [
+          {
+            "node": "Twitter Batch Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe and Normalize Twitter": {
+      "main": [
+        [
+          {
+            "node": "Upsert Twitter Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Twitter Signals": {
+      "main": [
+        [
+          {
+            "node": "Update Twitter Timestamps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Twitter Timestamps": {
+      "main": [
+        [
+          {
+            "node": "Merge Twitter and Blog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Twitter and Blog": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Run Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep Twitter Call": {
+      "main": [
+        [
+          {
+            "node": "MCP Initialize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MCP Initialize": {
+      "main": [
+        [
+          {
+            "node": "Extract Session ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Session ID": {
+      "main": [
+        [
+          {
+            "node": "MCP Notify Initialized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MCP Notify Initialized": {
+      "main": [
+        [
+          {
+            "node": "Prep Xpoz Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep Xpoz Call": {
+      "main": [
+        [
+          {
+            "node": "Xpoz Get Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xpoz Get Posts": {
+      "main": [
+        [
+          {
+            "node": "Parse and Accumulate Twitter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Accumulate Twitter": {
+      "main": [
+        [
+          {
+            "node": "Twitter Batch Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twitter Batch Loop": {
+      "main": [
+        [
+          {
+            "node": "Dedupe and Normalize Twitter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prep Twitter Call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Blog Sources": {
+      "main": [
+        [
+          {
+            "node": "Blog Batch Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Blog Signals": {
+      "main": [
+        [
+          {
+            "node": "Upsert Blog Signals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Blog Signals": {
+      "main": [
+        [
+          {
+            "node": "Update Blog Timestamps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Blog Timestamps": {
+      "main": [
+        [
+          {
+            "node": "Merge Twitter and Blog",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch Blog Page": {
+      "main": [
+        [
+          {
+            "node": "Parse and Accumulate Blog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Accumulate Blog": {
+      "main": [
+        [
+          {
+            "node": "Blog Batch Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blog Batch Loop": {
+      "main": [
+        [
+          {
+            "node": "Normalize Blog Signals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Blog Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Health Check Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily midnight PT": {
+      "main": [
+        [
+          {
+            "node": "Init Run State",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "PG: Schedule Heartbeat OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Run Stats": {
+      "main": [
+        [
+          {
+            "node": "Log Health Check OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "callerPolicy": "workflowsFromSameOwner",
+    "timeSavedMode": "fixed"
+  }
+}

@@ -1,0 +1,610 @@
+{
+  "name": "HAIOS: Infra - Weekly Audit [L2]",
+  "description": "Jordan's weekly system health audit. Runs 6 SQL checks against haios_health_checks and haios_remediation_log, compiles a formatted Slack report, and writes anomalies back to haios_remediation_log with dedup.",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 12 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "6a0f7cf7-6b1e-459b-9940-576e34c1b040",
+      "name": "Weekly Sunday 8am PT",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        208,
+        544
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "02a7bf0d-297b-4aac-bf4d-29acfb33e171",
+      "name": "Manual Test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        208,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst now = new Date().toISOString();\n\n// Deactivated components: intentionally inactive workflows excluded from checks.\n// Metrics Collector: deactivated (metrics_daily view dropped).\n// Expense Entry: unpublished -- no longer running.\nconst deactivated_components = [\n  'AOS-Intel-n8n-Metrics-Collector',\n  'AOS-Finance-Expense-Entry'\n];\nconst deactivated_sql = deactivated_components.map(c => `'${c}'`).join(', ');\n\nreturn items.map(item => ({\n  json: {\n    ...item.json,\n    run_timestamp: now,\n    run_id: $execution.id,\n    deactivated_sql\n  }\n}));"
+      },
+      "id": "34838d22-ab0a-4816-bf9c-2a4320cfe97d",
+      "name": "Set Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH expected AS (\n  SELECT unnest(ARRAY[\n    'HAIOS-Comms-Daily-Digest',\n    'AOS-Finance-Invoice-Handler',\n    'AOS-Finance-Budget-Monitor',\n    'HAIOS-Intel-3P-Collector',\n    'HAIOS-Intel-Analyzer',\n    'HAIOS-Infra-Remediation-Trigger'\n  ]) AS component\n),\nhistory AS (\n  SELECT component, MIN(timestamp) AS first_seen\n  FROM haios_health_checks\n  WHERE state IN ('ok', 'error')\n  GROUP BY component\n),\nrecent AS (\n  SELECT DISTINCT component\n  FROM haios_health_checks\n  WHERE timestamp > NOW() - INTERVAL '7 days'\n    AND state IN ('ok', 'error')\n)\nSELECT 'check_1' AS check_id,\n       e.component,\n       CASE\n         WHEN recent.component IS NOT NULL THEN 'FIRED'\n         WHEN history.first_seen IS NULL THEN 'GRACE'\n         WHEN history.first_seen > NOW() - INTERVAL '14 days' THEN 'GRACE'\n         ELSE 'MISSING'\n       END AS status,\n       history.first_seen\nFROM expected e\nLEFT JOIN history ON e.component = history.component\nLEFT JOIN recent ON e.component = recent.component\nORDER BY status DESC, e.component",
+        "options": {}
+      },
+      "id": "258fcb04-ca15-492d-9c35-af7c1d68916f",
+      "name": "Check 1: Liveness",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        64
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'check_2' AS check_id,\n       component, workflow_id,\n       COUNT(*) AS error_count_7d,\n       COUNT(DISTINCT DATE(timestamp)) AS error_days,\n       MAX(timestamp) AS last_error,\n       MAX(error_message) AS sample_error\nFROM haios_health_checks\nWHERE state = 'error'\n  AND timestamp > NOW() - INTERVAL '7 days'\n  AND component NOT LIKE 'test-%'\n  AND component != 'remediation-test'\n  AND component NOT IN ({{ $('Set Context').first().json.deactivated_sql }})\nGROUP BY component, workflow_id\nHAVING COUNT(*) >= 3\nORDER BY error_count_7d DESC",
+        "options": {}
+      },
+      "id": "afdcdc6e-36cd-49d4-a304-2a30f84bd624",
+      "name": "Check 2: Errors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        256
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'check_3' AS check_id,\n       component,\n       COUNT(*) FILTER (WHERE state = 'ok') AS ok_count,\n       COUNT(*) FILTER (WHERE state = 'error') AS error_count,\n       MAX(timestamp) FILTER (WHERE state = 'ok') AS last_ok\nFROM haios_health_checks\nWHERE timestamp > NOW() - INTERVAL '7 days'\n  AND component NOT LIKE 'test-%'\n  AND component NOT IN ({{ $('Set Context').first().json.deactivated_sql }})\nGROUP BY component\nHAVING COUNT(*) FILTER (WHERE state = 'ok') = 0\n   AND COUNT(*) FILTER (WHERE state = 'error') > 0\nORDER BY error_count DESC",
+        "options": {}
+      },
+      "id": "7b0d9273-c069-4d56-94d2-dce61ced979c",
+      "name": "Check 3: Coverage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        448
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'check_4' AS check_id,\n       workflow_name, detection_type, status,\n       error_summary,\n       detected_at,\n       ROUND(EXTRACT(EPOCH FROM (NOW() - detected_at)) / 3600)::int AS hours_pending\nFROM haios_remediation_log\nWHERE status IN ('pending', 'in_progress')\n  AND workflow_name NOT LIKE 'test-%'\nORDER BY detected_at ASC",
+        "options": {}
+      },
+      "id": "849ebe6e-434d-401f-a988-95370a472bdb",
+      "name": "Check 4: Backlog",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        640
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT 'check_5' AS check_id,\n       component\nFROM haios_health_checks\nWHERE timestamp > NOW() - INTERVAL '7 days'\n  AND component NOT LIKE 'HAIOS-%'\n  AND component NOT LIKE 'AOS-%'\n  AND component NOT LIKE 'test-%'\n  AND component != 'remediation-test'\n  AND component NOT IN ({{ $('Set Context').first().json.deactivated_sql }})\nORDER BY component",
+        "options": {}
+      },
+      "id": "cf8576ab-201d-4875-9aa0-454825fa5b5f",
+      "name": "Check 5: Names",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        832
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'check_6' AS check_id,\n  COUNT(DISTINCT component) AS active_components,\n  COUNT(*) FILTER (WHERE state = 'ok') AS total_ok,\n  COUNT(*) FILTER (WHERE state = 'error') AS total_errors,\n  COUNT(DISTINCT CASE WHEN state = 'error' THEN component END) AS components_with_errors,\n  COUNT(DISTINCT DATE(timestamp)) AS active_days\nFROM haios_health_checks\nWHERE timestamp > NOW() - INTERVAL '7 days'\n  AND component NOT LIKE 'test-%'\n  AND component != 'remediation-test'\n  AND component NOT IN ({{ $('Set Context').first().json.deactivated_sql }})",
+        "options": {}
+      },
+      "id": "9bbe3e03-ca28-4c87-a239-0832d60081ce",
+      "name": "Check 6: Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        1024
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 8
+      },
+      "id": "396c8a65-fd63-4b25-a02b-925a3435c29e",
+      "name": "Merge All Checks",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\n// Group by check_id\nconst byCheck = {};\nfor (const item of items) {\n  const cid = item.json.check_id;\n  if (!byCheck[cid]) byCheck[cid] = [];\n  byCheck[cid].push(item.json);\n}\n\n// Check 6: Summary (informational)\nconst summary = (byCheck['check_6'] || [])[0] || {};\nconst active_components = summary.active_components || 0;\nconst total_ok = summary.total_ok || 0;\nconst total_errors = summary.total_errors || 0;\nconst components_with_errors = summary.components_with_errors || 0;\nconst active_days = summary.active_days || 0;\n\n// Check 1: Liveness\nconst c1_rows = byCheck['check_1'] || [];\nconst c1_missing = c1_rows.filter(r => r.status === 'MISSING');\nconst c1_grace = c1_rows.filter(r => r.status === 'GRACE');\nlet c1_flags = false;\nlet c1_lines = [];\nif (c1_missing.length > 0) {\n  c1_flags = true;\n  c1_lines = c1_missing.map(r => `- ${r.component}: MISSING -- no HC rows in 7 days`);\n} else {\n  c1_lines = [':white_check_mark: All scheduled workflows fired this week'];\n}\nif (c1_grace.length > 0) {\n  c1_lines.push(':hourglass: Grace (<=14d): ' + c1_grace.map(r => r.component).join(', '));\n}\n\n// Check 2: Errors\nconst c2_rows = byCheck['check_2'] || [];\nlet c2_flags = false;\nlet c2_lines = [];\nif (c2_rows.length > 0) {\n  c2_flags = true;\n  c2_lines = c2_rows.map(r => `- ${r.component}: ${r.error_count_7d} errors across ${r.error_days} days -- \"${String(r.sample_error || '').slice(0, 100)}\"`);\n} else {\n  c2_lines = [':white_check_mark: No workflows with >=3 errors this week'];\n}\n\n// Check 3: Coverage\nconst c3_rows = byCheck['check_3'] || [];\nlet c3_flags = false;\nlet c3_lines = [];\nif (c3_rows.length > 0) {\n  c3_flags = true;\n  c3_lines = c3_rows.map(r => `- ${r.component}: ${r.error_count} errors, 0 ok rows -- HC logging may be disconnected`);\n} else {\n  c3_lines = [':white_check_mark: All active components logged ok rows'];\n}\n\n// Check 4: Remediation Backlog\nconst c4_rows = byCheck['check_4'] || [];\nlet c4_flags = false;\nlet c4_lines = [];\nif (c4_rows.length > 0) {\n  c4_flags = true;\n  c4_lines = c4_rows.map(r => `- ${r.workflow_name}: ${r.detection_type} (${r.status}) -- ${r.hours_pending}h pending`);\n} else {\n  c4_lines = [':white_check_mark: No pending remediations'];\n}\n\n// Check 5: Non-canonical names\nconst c5_rows = byCheck['check_5'] || [];\nlet c5_flags = false;\nlet c5_lines = [];\nif (c5_rows.length > 0) {\n  c5_flags = true;\n  c5_lines = c5_rows.map(r => `- ${r.component} -- not prefixed HAIOS-/AOS-`);\n} else {\n  c5_lines = [':white_check_mark: All component names canonical'];\n}\n\n// Check 7: DB Security\nconst check7Items = items.filter(item => item.json.check_type === 'rls_disabled' || item.json.check_type === 'security_definer');\nconst check8Items = items.filter(item => item.json.check_type === 'registry_classification_gap');\nconst check8Clean = check8Items.length === 0;\nlet c8_lines = [];\nif (check8Clean) {\n  c8_lines = [':white_check_mark: No workflows pending registry-classification triage.'];\n} else {\n  c8_lines = check8Items.map(i =>\n    `:large_orange_circle: ${i.json.workflow_name}: ${i.json.false_positive_fires_30d} false-positive fire(s) in 30d (last: ${i.json.last_fire}) -- needs exclude-vs-heartbeat triage`\n  );\n}\nconst check7Clean = check7Items.length === 0;\nlet c7_lines = [];\nif (check7Clean) {\n  c7_lines = [':white_check_mark: RLS enabled on all tables. No SECURITY DEFINER functions.'];\n} else {\n  c7_lines = check7Items.map(i =>\n    `:red_circle: ${i.json.check_type}: \\`${i.json.subject}\\` -- ${i.json.detail}`\n  );\n}\n\n// Build anomalies for remediation log (checks 1-3 only)\nconst anomalies = [];\n\n// Check 1 anomalies (MISSING status only)\nfor (const r of c1_missing) {\n  anomalies.push({\n    workflow_id: r.workflow_id || 'unknown',\n    workflow_name: r.component,\n    detection_type: 'silent_failure',\n    error_summary: 'No HC rows in 7 days'\n  });\n}\n\n// Check 2 anomalies\nfor (const r of c2_rows) {\n  anomalies.push({\n    workflow_id: r.workflow_id || 'unknown',\n    workflow_name: r.component,\n    detection_type: 'repeated_error',\n    error_summary: `${r.error_count_7d} errors across ${r.error_days} days`\n  });\n}\n\n// Check 3 anomalies\nfor (const r of c3_rows) {\n  anomalies.push({\n    workflow_id: r.workflow_id || 'unknown',\n    workflow_name: r.component,\n    detection_type: 'silent_failure',\n    error_summary: `${r.error_count} errors, 0 ok rows this week -- HC logging may be disconnected`\n  });\n}\n// Check 7 anomalies\nif (!check7Clean) {\n  for (const issue of check7Items) {\n    anomalies.push({\n      workflow_id: 'database',\n      workflow_name: 'HAIOS-Infra-DB-Security',\n      detection_type: 'security_issue',\n      error_summary: `${issue.json.check_type}: ${issue.json.subject} -- ${issue.json.detail}`\n    });\n  }\n}\n\n// Check 8 anomalies\nif (!check8Clean) {\n  for (const issue of check8Items) {\n    anomalies.push({\n      workflow_id: issue.json.workflow_id || 'unknown',\n      workflow_name: issue.json.workflow_name || 'unknown',\n      detection_type: 'registry_classification_gap',\n      error_summary: 'on-demand/false-positive-prone; needs exclude-vs-heartbeat triage (C6)'\n    });\n  }\n}\n\n// Overall severity\nconst has_flags = c1_flags || c2_flags || c3_flags || c4_flags || c5_flags;\nconst severity = has_flags ? 'warning' : 'info';\n\n// Build Slack message\nconst date_str = new Date().toISOString().split('T')[0];\nconst lines = [\n  `:clipboard: *WEEKLY AUDIT -- ${date_str}*`,\n  '',\n  ':bar_chart: *SUMMARY*',\n  `- ${active_components} components, ${total_ok} ok / ${total_errors} errors across ${active_days} active days`,\n  `- ${components_with_errors} component(s) had errors this week`,\n  '',\n  ':red_circle: *LIVENESS GAPS* (Check 1)',\n  ...c1_lines,\n  '',\n  ':warning: *HIGH ERROR RATES* (Check 2)',\n  ...c2_lines,\n  '',\n  ':mute: *ALL-ERROR COMPONENTS* (Check 3)',\n  ...c3_lines,\n  '',\n  ':wrench: *REMEDIATION BACKLOG* (Check 4)',\n  ...c4_lines,\n  '',\n  ':label: *NON-CANONICAL NAMES* (Check 5)',\n  ...c5_lines,\n  '',\n  '',\n  ':lock: *DB SECURITY SCAN* (Check 7)',\n  ...c7_lines,\n  '',\n  ':test_tube: *REGISTRY CLASSIFICATION GAP* (Check 8)',\n  ...c8_lines,\n  `${anomalies.length} anomalies written to remediation log for triage.`\n];\n\nconst slack_message = lines.join('\\n');\n\n// Stats for HC logging\nconst stats = {\n  check_1_missing: c1_missing.length,\n  check_2_errors: c2_rows.length,\n  check_3_coverage_gaps: c3_rows.length,\n  check_4_backlog: c4_rows.length,\n  check_5_names: c5_rows.length,\n  check_8_registry_gaps: check8Items.length,\n  total_anomalies: anomalies.length,\n  severity\n};\n\nreturn [{\n  json: {\n    slack_message,\n    severity,\n    anomalies,\n    stats\n  }\n}];"
+      },
+      "id": "ac657f3d-18ac-47e4-b41f-b8a2fb3bc3a0",
+      "name": "Compile Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://{{N8N_HOST}}/webhook/{{WEBHOOK_ID}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({message_type: 'digest', content: $json.slack_message, severity: $json.severity, channel: 'haios-reports'}) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "c727e9b7-0d82-42c2-81ed-c91a8ed27a72",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1328,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\n// After Send to Slack, $json is the webhook response. Must use explicit node ref.\nconst anomalies = $('Compile Report').first().json.anomalies || [];\nconst stats = $('Compile Report').first().json.stats || {};\n\nif (anomalies.length === 0) {\n  return [{ json: { sql: 'SELECT 1', count: 0, stats } }];\n}\n\nconst sqls = anomalies.map(a => {\n  const wf_id = pgEscape(a.workflow_id || 'unknown');\n  const wf_name = pgEscape(a.workflow_name || 'unknown');\n  const det_type = pgEscape(a.detection_type);\n  const err_sum = pgEscape(a.error_summary || '');\n  // Dedup key by check class:\n  // - security_issue: workflow_name is a constant ('HAIOS-Infra-DB-Security') and the\n  //   real subject lives in error_summary -> include error_summary so distinct subjects\n  //   each get their own row.\n  // - silent_failure / repeated_error: workflow_name IS the subject (distinct per anomaly),\n  //   and error_summary carries volatile counts -> key on workflow_name only (unchanged behavior).\n  const dedupPredicate = det_type === 'security_issue'\n    ? `workflow_name = '${wf_name}' AND error_summary = '${err_sum}'`\n    : `workflow_name = '${wf_name}'`;\n  return `INSERT INTO haios_remediation_log (workflow_id, workflow_name, detection_type, error_summary, status, business_id)\nSELECT '${wf_id}', '${wf_name}', '${det_type}', '${err_sum}', 'pending', 'mrminor'\nWHERE NOT EXISTS (\n  SELECT 1 FROM haios_remediation_log\n  WHERE ${dedupPredicate}\n  AND status IN ('pending', 'in_progress')\n)`;\n});\n\nconst sql = sqls.join(';\\n') + ';';\n\nreturn [{ json: { sql, count: anomalies.length, stats } }];"
+      },
+      "id": "21eadaf0-b847-4209-a267-12dba5152988",
+      "name": "Prepare Remediation SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql }}",
+        "options": {}
+      },
+      "id": "30ff98c9-ec80-4bbf-8ec0-916aa6179ad3",
+      "name": "Write Remediations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1776,
+        640
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst pgEscape = (s) => String(s ?? '').replace(/'/g, \"''\");\n\n// After Write Remediations, $json is {success: true}. Must use explicit node ref.\nconst stats = $('Compile Report').first().json.stats || {};\nconst remediation_count = $('Prepare Remediation SQL').first().json.count || 0;\n\nconst raw_result = pgEscape(JSON.stringify({\n  ...stats,\n  remediation_writes: remediation_count\n}));\n\nreturn [{ json: { raw_result_safe: raw_result } }];"
+      },
+      "id": "b4f9c406-60f9-4c2b-82c9-d57d3dd2fbef",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component, workflow_id, execution_id, node_name, layer, business_id, state, raw_result, timestamp)\nVALUES (\n  'HAIOS-Infra-Weekly-Audit',\n  '{{ $workflow.id }}',\n  '{{ $execution.id }}',\n  'Success: Log',\n  'HAIOS',\n  'mrminor',\n  'ok',\n  '{{ $json.raw_result_safe }}'::jsonb,\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "bc956bbf-d22a-49c3-a82c-193ff1273e41",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2224,
+        640
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "39ced3c8-2169-4c1b-a140-29ef765d090b",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        208,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (\n  component,\n  workflow_id,\n  execution_id,\n  node_name,\n  layer,\n  business_id,\n  state,\n  error_message,\n  raw_result,\n  timestamp\n)\nVALUES (\n  'HAIOS-Infra-Weekly-Audit',\n  '{{ $workflow.id }}',\n  '{{ $json.execution.id }}',\n  '{{ $json.execution.lastNodeExecuted }}',\n  'HAIOS',\n  'mrminor',\n  'error',\n  '{{ $json.execution.error.message }}',\n  jsonb_build_object('node', '{{ $json.execution.lastNodeExecuted }}', 'error', '{{ $json.execution.error.message }}'),\n  NOW()\n)",
+        "options": {}
+      },
+      "id": "7968dc2b-1722-4eb8-84eb-be093d76da78",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        432,
+        1440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 'rls_disabled' AS check_type, tablename AS subject, 'Table has rowsecurity=false in public schema' AS detail FROM pg_tables WHERE schemaname = 'public' AND rowsecurity = false UNION ALL SELECT 'security_definer' AS check_type, p.proname AS subject, 'SECURITY DEFINER function with unpinned search_path' AS detail FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prosecdef = true AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) c WHERE c LIKE 'search_path=%') ORDER BY check_type, subject",
+        "options": {}
+      },
+      "id": "94c871fb-33ea-4c5a-a86b-b62ec37db2f4",
+      "name": "Check 7: DB Security",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        1216
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT r.workflow_id,\n       r.workflow_name,\n       'registry_classification_gap' AS check_type,\n       COUNT(*) AS false_positive_fires_30d,\n       MAX(r.detected_at) AS last_fire\nFROM haios_remediation_log r\nLEFT JOIN haios_workflow_registry wr ON r.workflow_id = wr.workflow_id\nWHERE r.detection_type = 'silent_failure'\n  AND r.status IN ('abandoned','auto_resolved')\n  AND r.detected_at > NOW() - INTERVAL '30 days'\n  AND (wr.workflow_id IS NULL OR wr.liveness_window_hours IS NOT NULL)\nGROUP BY r.workflow_id, r.workflow_name",
+        "options": {}
+      },
+      "id": "b1f3c8a2-8e7d-4c1a-9f2e-7a5d3c9b1e04",
+      "name": "Check 8: Registry Gap",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        656,
+        1408
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Weekly Sunday 8am PT": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test": {
+      "main": [
+        [
+          {
+            "node": "Set Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Context": {
+      "main": [
+        [
+          {
+            "node": "Check 1: Liveness",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 2: Errors",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 3: Coverage",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 4: Backlog",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 5: Names",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 6: Summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 7: DB Security",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check 8: Registry Gap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 1: Liveness": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 2: Errors": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Check 3: Coverage": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Check 4: Backlog": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Check 5: Names": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Check 6: Summary": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Merge All Checks": {
+      "main": [
+        [
+          {
+            "node": "Compile Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Report": {
+      "main": [
+        [
+          {
+            "node": "Send to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Slack": {
+      "main": [
+        [
+          {
+            "node": "Prepare Remediation SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Remediation SQL": {
+      "main": [
+        [
+          {
+            "node": "Write Remediations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Remediations": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check 7: DB Security": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 6
+          }
+        ]
+      ]
+    },
+    "Check 8: Registry Gap": {
+      "main": [
+        [
+          {
+            "node": "Merge All Checks",
+            "type": "main",
+            "index": 7
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed"
+  }
+}

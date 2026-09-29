@@ -1,0 +1,682 @@
+{
+  "name": "[HAIOS]: Intel-Wiki-Lint [L2]",
+  "nodes": [
+    {
+      "id": "n-sched",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n-wh",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "webhookId": "{{WEBHOOK_ID}}",
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "{{WEBHOOK_ID}}",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-norm",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "let businessId = 'mrminor', client = 'AGENCY';\ntry {\n  const body = $('Webhook Trigger').item.json.body || {};\n  if (body.business_id) businessId = body.business_id;\n  if (body.client) client = body.client;\n} catch(e) { /* schedule path - use defaults */ }\nreturn [{ json: { business_id: businessId, client: client, folder_id: '{{DRIVE_ID}}' } }];"
+      }
+    },
+    {
+      "id": "n-find-reg",
+      "name": "Find Registry File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        480,
+        110
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files?q=name%3D'PAGE-REGISTRY.md'+and+'{{DRIVE_ID}}'+in+parents+and+trashed%3Dfalse&fields=files(id%2Cname)",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-load-reg",
+      "name": "Load Registry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        720,
+        110
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.files[0].id}?alt=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "n-list-files",
+      "name": "List Folder Files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        110
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files?q='{{DRIVE_ID}}'+in+parents+and+trashed%3Dfalse&fields=files(id%2Cname)&pageSize=100",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-parse-pages",
+      "name": "Parse Active Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst folderData = items[0].json;\nconst files = folderData.files || [];\n\n// Get registry content from upstream node\nconst registryText = $('Load Registry').item.json.data || '';\nconst normalizeData = $('Normalize Input').item.json;\nconst business_id = normalizeData.business_id;\nconst client = normalizeData.client;\n\n// Parse active pages from registry markdown\nconst activePages = [];\nconst lines = registryText.split('\\n');\nfor (const line of lines) {\n  if (!line.includes('Active')) continue;\n  const match = line.match(/\\[\\[([^\\]]+)\\]\\]/);\n  if (match) activePages.push(match[1]);\n}\n\n// Match active page names to file IDs\nconst result = [];\nfor (const pageName of activePages) {\n  const file = files.find(f => f.name === pageName + '.md' || f.name === pageName);\n  if (file) {\n    result.push({ json: { page_name: pageName, file_id: file.id, business_id, client } });\n  }\n}\n\nif (result.length === 0) {\n  // Fallback: no matching files found - return placeholder\n  return [{ json: { page_name: '__no_pages__', file_id: null, business_id, client, skip: true } }];\n}\nreturn result;"
+      }
+    },
+    {
+      "id": "n-load-content",
+      "name": "Load Page Contents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1440,
+        110
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.file_id}?alt=media` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "n-assemble",
+      "name": "Assemble Lint Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst pageItems = $('Parse Active Pages').all();\nconst normalizeData = $('Normalize Input').item.json;\n\n// Check for skip/no-pages case\nif (pageItems[0] && pageItems[0].json.skip) {\n  return [{ json: {\n    prompt: 'No active wiki pages found.',\n    business_id: normalizeData.business_id,\n    client: normalizeData.client,\n    pages_scanned: 0\n  }}];\n}\n\n// Aggregate page contents\nlet pagesContent = '';\nfor (let i = 0; i < items.length; i++) {\n  const pageName = (pageItems[i] && pageItems[i].json.page_name) ? pageItems[i].json.page_name : ('Page_' + i);\n  const content = items[i].json.data || String(items[i].json) || '[empty]';\n  pagesContent += '\\n\\n## ' + pageName + '\\n' + content;\n}\n\nconst today = new Date().toISOString().split('T')[0];\nconst prompt = `You are a knowledge quality auditor for a fractional CTO agency wiki.\n\nReview these wiki pages and identify quality issues:\n\nToday's date: ${today}. All dates in these wiki pages are real and current -- do not flag them as anachronistic based on your training data.\n\n${pagesContent}\n\nCheck for:\n1. CONTRADICTION: Two pages state conflicting facts about the same topic\n2. STALE: Information that appears outdated (references past dates/events as future, or describes \"planned\" work that seems already done)\n3. ORPHAN: A page references [[PAGE-NAME]] that does not appear in other pages or the registry\n4. DUPLICATE: Two pages contain substantially overlapping content that should be merged\n5. MISSING: A critical topic is referenced but has no page\nIMPORTANT -- MISSING scope: Only flag 'missing' if a topic is discussed across multiple pages but has no wiki page of its own. Do NOT flag [[PAGE-NAME]] cross-references to operational docs outside the Knowledge/ folder (e.g., AGENCY-STRATEGY.md, AGENCY-OPERATIONS.md) -- those are valid references, not missing pages.\n\nReturn ONLY a JSON array. No preamble. No markdown fences.\nFormat: [{\"issue_type\": \"contradiction\", \"page_name\": \"PL-BUSINESS-CONTEXT\", \"description\": \"...\", \"severity\": \"high\"}]\n\nValid issue_type values: contradiction, stale, orphan, duplicate, missing\nValid severity values: high, medium, low\n\nIf no issues found, return: []`;\n\nreturn [{ json: {\n  prompt: prompt,\n  business_id: normalizeData.business_id,\n  client: normalizeData.client,\n  pages_scanned: items.length\n} }];"
+      }
+    },
+    {
+      "id": "n-claude",
+      "name": "Claude API - Lint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1920,
+        110
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify({model: 'claude-haiku-4-5-20251001', max_tokens: 2000, messages: [{role: 'user', content: $json.prompt}]}) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-parse-lint",
+      "name": "Parse Lint Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst claudeResp = items[0].json;\nconst rawText = (claudeResp.content && claudeResp.content[0] && claudeResp.content[0].text)\n  ? claudeResp.content[0].text : '[]';\n\n// Strip markdown fences\nconst stripped = rawText\n  .replace(/^```json\\s*/i, '')\n  .replace(/^```\\s*/i, '')\n  .replace(/```\\s*$/i, '')\n  .trim();\n\nlet lintIssues = [];\ntry {\n  const parsed = JSON.parse(stripped);\n  if (Array.isArray(parsed)) lintIssues = parsed;\n} catch(e) {\n  lintIssues = [];\n}\n\nconst normalizeData = $('Normalize Input').item.json;\nconst assembleData = $('Assemble Lint Request').item.json;\n\nreturn [{ json: {\n  lint_issues: lintIssues,\n  business_id: normalizeData.business_id,\n  client: normalizeData.client,\n  pages_scanned: assembleData.pages_scanned || 0\n} }];"
+      }
+    },
+    {
+      "id": "n-query-existing",
+      "name": "Query Existing Issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "alwaysOutputData": true,
+      "position": [
+        2400,
+        110
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT page_name, issue_type FROM aos_wiki_lint_log WHERE business_id = $1 AND status IN ('open', 'dismissed') AND detected_at > NOW() - INTERVAL '30 days'",
+        "options": {
+          "queryReplacement": "={{ $('Normalize Input').item.json.business_id }}"
+        }
+      }
+    },
+    {
+      "id": "n-filter",
+      "name": "Filter New Issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst parseData = $('Parse Lint Results').item.json;\nconst lintIssues = parseData.lint_issues || [];\nconst business_id = parseData.business_id;\nconst client = parseData.client;\nconst pages_scanned = parseData.pages_scanned;\n\nconst VALID_TYPES = new Set(['contradiction','stale','orphan','duplicate','missing']);\nconst VALID_SEVERITY = new Set(['high','medium','low']);\n\n// Build set of existing open issues\nconst existing = new Set(\n  items\n    .filter(i => i.json.page_name && i.json.issue_type)\n    .map(i => i.json.page_name + '::' + i.json.issue_type)\n);\n\n// Filter to new, valid issues only\nconst newIssues = lintIssues.filter(issue => {\n  if (!issue.issue_type || !VALID_TYPES.has(issue.issue_type)) return false;\n  if (!issue.severity || !VALID_SEVERITY.has(issue.severity)) return false;\n  if (!issue.page_name || !issue.description) return false;\n  if (existing.has(issue.page_name + '::' + issue.issue_type)) return false;\n  return true;\n});\n\nreturn [{ json: {\n  new_issues: newIssues,\n  business_id: business_id,\n  client: client,\n  pages_scanned: pages_scanned,\n  total_found: lintIssues.length,\n  issues_to_insert: newIssues.length\n} }];"
+      }
+    },
+    {
+      "id": "n-if",
+      "name": "IF: Any Issues?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2880,
+        110
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.new_issues.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      }
+    },
+    {
+      "id": "n-build-sql",
+      "name": "Build Insert SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst { new_issues, business_id, client, pages_scanned, total_found, issues_to_insert } = items[0].json;\nconst pgEscape = (s) => String(s == null ? '' : s).replace(/'/g, \"''\");\n\nconst values = new_issues.map(issue =>\n  `('${pgEscape(business_id)}','${pgEscape(client)}','${pgEscape(issue.issue_type)}','${pgEscape(issue.page_name)}','${pgEscape(issue.description)}','${pgEscape(issue.severity)}')`\n).join(',\\n');\n\nconst sql = `INSERT INTO aos_wiki_lint_log (business_id,client,issue_type,page_name,description,severity) VALUES ${values}`;\n\nreturn [{ json: {\n  insert_sql: sql,\n  new_issues: new_issues,\n  business_id: business_id,\n  client: client,\n  pages_scanned: pages_scanned,\n  total_found: total_found,\n  issues_to_insert: issues_to_insert\n} }];"
+      }
+    },
+    {
+      "id": "n-pg-insert",
+      "name": "PG: Insert Issues",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3360,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.insert_sql }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-noop",
+      "name": "NoOp",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        240
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n-prep-hc",
+      "name": "Prepare HC Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        110
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst filterData = $('Filter New Issues').item.json;\nconst pgEscape = (s) => String(s == null ? '' : s).replace(/'/g, \"''\");\n\nconst rawResult = {\n  pages_scanned: filterData.pages_scanned || 0,\n  issues_found: filterData.total_found || 0,\n  issues_inserted: filterData.issues_to_insert || 0,\n  business_id: filterData.business_id || 'mrminor'\n};\n\nreturn [{ json: { raw_result_safe: pgEscape(JSON.stringify(rawResult)) } }];"
+      }
+    },
+    {
+      "id": "n-success-log",
+      "name": "Success: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3840,
+        110
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component,workflow_id,execution_id,node_name,layer,business_id,state,raw_result,timestamp) VALUES ('HAIOS-Intel-Wiki-Lint','{{ $workflow.id }}','{{ $execution.id }}','Success: Log','HAIOS','mrminor','ok','{{ $json.raw_result_safe }}'::jsonb,NOW())",
+        "options": {
+          "onError": "continueErrorOutput"
+        }
+      }
+    },
+    {
+      "id": "n-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        4080,
+        110
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "n-err-trig",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        540
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n-err-log",
+      "name": "Error: Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        240,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "{{CREDENTIAL}}",
+          "name": "{{CREDENTIAL}}"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO haios_health_checks (component,workflow_id,execution_id,node_name,layer,business_id,state,error_message,raw_result,timestamp) VALUES ('HAIOS-Intel-Wiki-Lint','{{ $workflow.id }}','{{ $json.execution.id }}','{{ $json.execution.lastNodeExecuted }}','HAIOS','mrminor','error','{{ $json.execution.error.message }}',jsonb_build_object('node','{{ $json.execution.lastNodeExecuted }}','error','{{ $json.execution.error.message }}'),NOW())",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Find Registry File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Registry File": {
+      "main": [
+        [
+          {
+            "node": "Load Registry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Registry": {
+      "main": [
+        [
+          {
+            "node": "List Folder Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Folder Files": {
+      "main": [
+        [
+          {
+            "node": "Parse Active Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Active Pages": {
+      "main": [
+        [
+          {
+            "node": "Load Page Contents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Page Contents": {
+      "main": [
+        [
+          {
+            "node": "Assemble Lint Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Lint Request": {
+      "main": [
+        [
+          {
+            "node": "Claude API - Lint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude API - Lint": {
+      "main": [
+        [
+          {
+            "node": "Parse Lint Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Lint Results": {
+      "main": [
+        [
+          {
+            "node": "Query Existing Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Existing Issues": {
+      "main": [
+        [
+          {
+            "node": "Filter New Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New Issues": {
+      "main": [
+        [
+          {
+            "node": "IF: Any Issues?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Any Issues?": {
+      "main": [
+        [
+          {
+            "node": "Build Insert SQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NoOp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Insert SQL": {
+      "main": [
+        [
+          {
+            "node": "PG: Insert Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PG: Insert Issues": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NoOp": {
+      "main": [
+        [
+          {
+            "node": "Prepare HC Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare HC Data": {
+      "main": [
+        [
+          {
+            "node": "Success: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Success: Log": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Error: Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  }
+}
